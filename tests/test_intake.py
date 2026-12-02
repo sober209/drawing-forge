@@ -1,4 +1,4 @@
-﻿"""对话/参数表入口的回归测试（对应 codex 给的 7 条验收标准）。"""
+"""对话/参数表入口的回归测试（对应 codex 给的 7 条验收标准）。"""
 from __future__ import annotations
 
 import sys

@@ -1,4 +1,4 @@
-﻿"""DrawingForge 图纸验收台
+"""DrawingForge 图纸验收台
 
 页面只有三种字号（24 / 14 / 12），颜色来自 Radix Colors（Slate / Indigo / Green / Amber / Red），
 边线统一 0.5px，动效只保留颜色过渡（250ms ease-out）。
@@ -21,7 +21,7 @@ from forge.schema import Manifest, ManifestError
 from cli import tamper, shift_holes
 
 st.set_page_config(page_title="图纸验收台", page_icon="📐",
-                   layout="centered", initial_sidebar_state="collapsed")
+                   layout="wide", initial_sidebar_state="collapsed")
 
 CSS = """
 <style>
@@ -34,7 +34,7 @@ CSS = """
     --warning-bg:#fff7c2; --warning-border:#e9c162; --warning-text:#ab6400;
     --danger-bg:#feebec; --danger-border:#f4a9aa; --danger-text:#ce2c31;
   }
-  .block-container { max-width: 880px; padding-top: 2.2rem; padding-bottom: 3.2rem; font-size: 14px; }
+  .block-container { max-width: 1440px; padding-left: 1.5rem; padding-right: 1.5rem; padding-top: 1.6rem; padding-bottom: 2.4rem; font-size: 14px; }
   h1 { font-size: 24px !important; letter-spacing: 0; font-weight: 650; margin: 0 0 .1rem; }
   h2, h3, h4 { font-size: 14px !important; font-weight: 600; letter-spacing: 0; }
   p, li, label, .stMarkdown, [data-testid="stWidgetLabel"] { font-size: 14px; }
@@ -74,6 +74,9 @@ CSS = """
   .df-fail { color: var(--danger-text); }
   .df-meta { font-size: 12px; color: var(--muted); line-height: 1.7; }
   .df-foot { display:flex; justify-content:space-between; font-size:12px; color: var(--muted); }
+  .df-empty { font-size: 12px; color: var(--muted); line-height: 1.8;
+              border: .5px dashed var(--border-subtle); border-radius: 6px;
+              padding: 1.4rem 1rem; text-align: center; background: var(--surface); }
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
@@ -258,106 +261,124 @@ with head_r:
 
 tab_gen, tab_upload, tab_chat = st.tabs(["生成并验收", "上传 DXF 验收", "需求与参数表"])
 
+LEFT_RIGHT = [34, 66]
+
+
+def _placeholder(text: str) -> None:
+    st.markdown(f'<div class="df-empty">{text}</div>', unsafe_allow_html=True)
+
+
 # ---------------------------------------------------------------- 生成并验收
 with tab_gen:
-    part, spec = param_form(prefix="gen")
-    with st.expander("演示：把图改坏，看能不能抓到"):
-        mode = st.radio("破坏方式", ["不动它（正常出图）", "删掉一个孔", "整组孔偏移 3 mm"],
-                        horizontal=True, label_visibility="collapsed", key="gen_mode")
-    if "mode" not in dir():
-        mode = "不动它（正常出图）"
+    col_form, col_result = st.columns(LEFT_RIGHT, gap="large")
 
-    go = st.button("生成并验收", type="primary", use_container_width=True)
-    if go:
-        try:
-            st.session_state["run"] = run_generate(spec, mode)
-            st.session_state["run_spec"] = dict(spec)
-        except ManifestError as e:
-            st.session_state.pop("run", None)
-            st.error(f"请检查参数：{e}")
+    with col_form:
+        part, spec = param_form(prefix="gen")
+        with st.expander("演示：把图改坏，看能不能抓到"):
+            mode = st.radio("破坏方式", ["不动它（正常出图）", "删掉一个孔", "整组孔偏移 3 mm"],
+                            horizontal=True, label_visibility="collapsed", key="gen_mode")
+        go = st.button("生成并验收", type="primary", use_container_width=True)
+        if go:
+            try:
+                st.session_state["run"] = run_generate(spec, mode)
+                st.session_state["run_spec"] = dict(spec)
+            except ManifestError as e:
+                st.session_state.pop("run", None)
+                st.error(f"请检查参数：{e}")
 
-    r = st.session_state.get("run")
-    if r:
-        stale = st.session_state.get("run_spec") != dict(spec)
-        if stale:
-            st.caption("参数已更新，当前结果对应上次参数。")
-        st.divider()
-        render_result(r, "gen", allow_dxf=True)
+    with col_result:
+        r = st.session_state.get("run")
+        if not r:
+            _placeholder("填好左侧参数后点「生成并验收」，图纸与验收结果出现在这里。")
+        else:
+            if st.session_state.get("run_spec") != dict(spec):
+                st.caption("参数已更新，当前结果对应上次参数。")
+            render_result(r, "gen", allow_dxf=True)
 
 # ---------------------------------------------------------------- 上传 DXF
 with tab_upload:
-    up = st.file_uploader("上传 DXF", type=["dxf"], accept_multiple_files=False)
-    st.caption("单个 DXF 文件，最大 8 MB")
+    up = None
+    data = None
+    part2 = None
+    spec2 = None
+    do_audit = False
 
-    if up is not None:
-        data = up.getvalue()
-        if len(data) > 8 * 1024 * 1024:
-            st.error("文件超过 8 MB，请上传较小的文件。")
+    col_in, col_out = st.columns(LEFT_RIGHT, gap="large")
+
+    with col_in:
+        up = st.file_uploader("上传 DXF", type=["dxf"], accept_multiple_files=False)
+        st.caption("单个 DXF 文件，最大 8 MB")
+        st.divider()
+        st.markdown("**尺寸验收**")
+        st.caption("尺寸判定需要验收依据。填写后提交，才判尺寸对不对。")
+        part2, spec2 = param_form(prefix="up", ask_first=True)
+        if part2 is None:
+            st.caption("先选择零件类型。")
         else:
-            outdir = Path(tempfile.mkdtemp(prefix="dfup_"))
-            try:
-                p = outdir / "upload.dxf"
-                p.write_bytes(data)
-                gchk = general.inspect(p)
-                gs = general.summary(gchk)
-                warn_n = gs["检查项"] - gs["通过"]
-                head = "文件检查完成，尺寸未验收。"
-                if warn_n:
-                    head += f"发现 {warn_n} 项提示。"
-                st.markdown(f'<div class="df-status"><span class="t">{head}</span></div>',
-                            unsafe_allow_html=True)
-                with st.expander(f"文件检查（{gs['检查项']}）"):
-                    st.dataframe([{"检查项": c.name, "要求": c.expected, "检测值": c.actual,
-                                   "结果": "通过" if c.ok else "提示"} for c in gchk],
-                                 use_container_width=True, hide_index=True)
+            do_audit = st.button("开始尺寸验收", type="primary", use_container_width=True)
 
-                st.divider()
-                st.markdown("**尺寸验收**")
-                st.caption("尺寸判定需要验收依据。填写后提交，才判尺寸对不对。")
-                part2, spec2 = param_form(prefix="up", ask_first=True)
-                if part2 is None:
-                    st.caption("先选择零件类型。")
-                    do_audit = False
-                else:
-                    do_audit = st.button("开始尺寸验收", type="primary", use_container_width=True)
-                if part2 is not None and do_audit:
-                    facts2 = extract(p)
-                    if not facts2.circles and not facts2.polylines:
-                        st.error("未读取到可用于尺寸验收的圆或多段线。")
-                    else:
-                        m2 = Manifest.from_dict(spec2)
-                        checks2 = audit(m2, facts2)
-                        s2 = summary(checks2)
-                        png2 = preview(p, outdir / "upload.png")
-                        extra = [
-                            f"文件由用户上传，SHA-256：{sha256(data)}",
-                            "读到的图层：" + "、".join(list(facts2.layers)[:12]),
-                            "只读取模型空间；嵌套块最多递归 4 层；不支持外部参照与三维实体。",
-                        ]
-                        r2 = {
-                            "png": Path(png2).read_bytes(), "dxf": data, "summary": s2,
-                            "checks": checks2, "bom_rows": bom(facts2, p),
-                            "manifest": m2.dump(), "name": up.name.rsplit(".", 1)[0],
-                            "n_circles": len(facts2.circles),
-                            "n_polylines": len(facts2.polylines),
-                            "n_texts": len(facts2.texts), "layers": list(facts2.layers),
-                            "report": build_report(filename=up.name, dxf_bytes=data,
-                                                   name=up.name, material=m2.material,
-                                                   qty=m2.qty, part=m2.part,
-                                                   checks=checks2, summary_=s2,
-                                                   extra_lines=extra),
-                        }
-                        st.divider()
-                        render_result(r2, "up", allow_dxf=False,
-                                      meta=f"文件 {up.name}")
-            except ManifestError as e:
-                st.error(f"请检查验收依据：{e}")
-            except Exception as e:
-                st.error("无法解析 DXF，请检查文件是否有效。")
-                with st.expander("错误详情"):
-                    st.code(f"{type(e).__name__}: {e}")
-            finally:
-                shutil.rmtree(outdir, ignore_errors=True)
+    with col_out:
+        if up is None:
+            _placeholder("上传 DXF 后，这里先做文件检查；填好验收依据再做尺寸验收。")
+        else:
+            data = up.getvalue()
+            if len(data) > 8 * 1024 * 1024:
+                st.error("文件超过 8 MB，请上传较小的文件。")
+            else:
+                outdir = Path(tempfile.mkdtemp(prefix="dfup_"))
+                try:
+                    p = outdir / "upload.dxf"
+                    p.write_bytes(data)
+                    gchk = general.inspect(p)
+                    gs = general.summary(gchk)
+                    warn_n = gs["检查项"] - gs["通过"]
+                    head = "文件检查完成，尺寸未验收。"
+                    if warn_n:
+                        head += f"发现 {warn_n} 项提示。"
+                    st.markdown(f'<div class="df-status"><span class="t">{head}</span></div>',
+                                unsafe_allow_html=True)
+                    with st.expander(f"文件检查（{gs['检查项']}）"):
+                        st.dataframe([{"检查项": c.name, "要求": c.expected, "检测值": c.actual,
+                                       "结果": "通过" if c.ok else "提示"} for c in gchk],
+                                     use_container_width=True, hide_index=True)
+
+                    if part2 is not None and do_audit:
+                        facts2 = extract(p)
+                        if not facts2.circles and not facts2.polylines:
+                            st.error("未读取到可用于尺寸验收的圆或多段线。")
+                        else:
+                            m2 = Manifest.from_dict(spec2)
+                            checks2 = audit(m2, facts2)
+                            s2 = summary(checks2)
+                            png2 = preview(p, outdir / "upload.png")
+                            extra = [
+                                f"文件由用户上传，SHA-256：{sha256(data)}",
+                                "读到的图层：" + "、".join(list(facts2.layers)[:12]),
+                                "只读取模型空间；嵌套块最多递归 4 层；不支持外部参照与三维实体。",
+                            ]
+                            r2 = {
+                                "png": Path(png2).read_bytes(), "dxf": data, "summary": s2,
+                                "checks": checks2, "bom_rows": bom(facts2, p),
+                                "manifest": m2.dump(), "name": up.name.rsplit(".", 1)[0],
+                                "n_circles": len(facts2.circles),
+                                "n_polylines": len(facts2.polylines),
+                                "n_texts": len(facts2.texts), "layers": list(facts2.layers),
+                                "report": build_report(filename=up.name, dxf_bytes=data,
+                                                       name=up.name, material=m2.material,
+                                                       qty=m2.qty, part=m2.part,
+                                                       checks=checks2, summary_=s2,
+                                                       extra_lines=extra),
+                            }
+                            st.divider()
+                            render_result(r2, "up", allow_dxf=False, meta=f"文件 {up.name}")
+                except ManifestError as e:
+                    st.error(f"请检查验收依据：{e}")
+                except Exception as e:
+                    st.error("无法解析 DXF，请检查文件是否有效。")
+                    with st.expander("错误详情"):
+                        st.code(f"{type(e).__name__}: {e}")
+                finally:
+                    shutil.rmtree(outdir, ignore_errors=True)
 
 # ---------------------------------------------------------------- 需求与参数表
 with tab_chat:
@@ -370,111 +391,118 @@ with tab_chat:
     def _say(role: str, text: str) -> None:
         ss.chat_log.append((role, text))
 
-    with st.form("chat_form", clear_on_submit=True):
-        msg = st.text_input("底板需求", placeholder="描述尺寸、孔径、孔心距边、材料和数量")
-        sent = st.form_submit_button("发送", type="primary", use_container_width=True)
-    st.caption("当前仅支持四角等径通孔的安装底板。")
-    with st.expander("查看示例"):
-        st.caption("安装底板，长 200 毫米、宽 120 毫米、板厚 6 毫米，孔径 8 毫米，"
-                   "孔心距边 15 毫米，Q235B，数量 2。")
+    col_chat, col_chat_result = st.columns(LEFT_RIGHT, gap="large")
 
-    if sent and msg.strip():
-        _say("user", msg.strip())
-        fixed = intake.apply_unit_statement(ss.draft, msg)
-        if fixed:
-            ss.confirm_snap = None
-            _say("system", "已统一换算为 mm。")
-            st.rerun()
-        try:
-            cand = intake.parse_plate_message(msg)
-        except intake.UnsupportedError:
-            _say("system", "当前仅支持四角等径通孔的安装底板。")
-        except intake.IntakeError as e:
-            _say("system", f"未识别出参数：{e}")
-        else:
-            draft, conf, revs = intake.merge(ss.draft, cand)
-            ss.draft = draft
-            ss.confirm_snap = None
-            for _f, _old, _new in revs:
-                _say("system", f"已更新{intake.LABEL[_f]}：{_old.value}{_old.unit} → "
-                               f"{_new.value}{_new.unit}。")
-            if conf:
-                _say("system", "、".join(intake.LABEL[c] for c in conf) + " 不一致，请选择采用值。")
+    with col_chat:
+        with st.form("chat_form", clear_on_submit=True):
+            msg = st.text_input("底板需求", placeholder="描述尺寸、孔径、孔心距边、材料和数量")
+            sent = st.form_submit_button("发送", type="primary", use_container_width=True)
+        st.caption("当前仅支持四角等径通孔的安装底板。")
+        with st.expander("查看示例"):
+            st.caption("安装底板，长 200 毫米、宽 120 毫米、板厚 6 毫米，孔径 8 毫米，"
+                       "孔心距边 15 毫米，Q235B，数量 2。")
 
-    with st.expander("导入 CSV 参数表"):
-        with st.form("csv_form", clear_on_submit=True):
-            up_csv = st.file_uploader("选择 CSV 文件", type=["csv"])
-            with st.expander("CSV 格式"):
-                st.code(",".join(intake.CSV_COLS) + "\n250,100,6,10,20,Q235B,9,mm")
-            if st.form_submit_button("导入参数"):
-                if up_csv is None:
-                    st.warning("请先选择文件。")
-                else:
-                    try:
-                        cand = intake.parse_plate_csv(up_csv.getvalue())
-                    except intake.IntakeError as e:
-                        _say("system", f"参数表无法读取：{e}")
-                    else:
-                        draft, conf, revs = intake.merge(ss.draft, cand)
-                        ss.draft = draft
-                        ss.confirm_snap = None
-                        for _f, _old, _new in revs:
-                            _say("system", f"已更新{intake.LABEL[_f]}：{_old.value}{_old.unit} → "
-                                           f"{_new.value}{_new.unit}。")
-                        if conf:
-                            _say("system", "、".join(intake.LABEL[c] for c in conf)
-                                 + " 不一致，请选择采用值。")
-
-    if ss.chat_log:
-        for role, text in ss.chat_log[-10:]:
-            with st.chat_message("user" if role == "user" else "assistant"):
-                st.markdown(text)
-
-    if ss.draft:
-        st.markdown("**待确认参数**")
-        st.dataframe(intake.confirm_rows(ss.draft), use_container_width=True, hide_index=True)
-
-        conflicts = [f for f, c in ss.draft.items() if c.status == "conflict"]
-        picks = {}
-        if conflicts:
-            st.markdown("**请选择采用值**")
-            for f in conflicts:
-                opts = intake.conflict_options(ss.draft[f])
-                picks[f] = st.radio(intake.LABEL[f], opts, key=f"cf_{f}",
-                                    horizontal=True, label_visibility="collapsed")
-            if st.button("应用选择", key="cf_apply"):
-                for f, pick in picks.items():
-                    opts = intake.conflict_options(ss.draft[f])
-                    ss.draft[f] = intake.resolve_conflict(ss.draft[f], opts.index(pick))
+        if sent and msg.strip():
+            _say("user", msg.strip())
+            fixed = intake.apply_unit_statement(ss.draft, msg)
+            if fixed:
                 ss.confirm_snap = None
+                _say("system", "已统一换算为 mm。")
                 st.rerun()
+            try:
+                cand = intake.parse_plate_message(msg)
+            except intake.UnsupportedError:
+                _say("system", "当前仅支持四角等径通孔的安装底板。")
+            except intake.IntakeError as e:
+                _say("system", f"未识别出参数：{e}")
+            else:
+                draft, conf, revs = intake.merge(ss.draft, cand)
+                ss.draft = draft
+                ss.confirm_snap = None
+                for _f, _old, _new in revs:
+                    _say("system", f"已更新{intake.LABEL[_f]}：{_old.value}{_old.unit} → "
+                                   f"{_new.value}{_new.unit}。")
+                if conf:
+                    _say("system", "、".join(intake.LABEL[c] for c in conf) + " 不一致，请选择采用值。")
 
-        miss = intake.missing(ss.draft)
-        if miss and not conflicts:
-            unitless = [f for f in miss
-                        if ss.draft.get(f) is not None and ss.draft[f].status == "unit_missing"]
-            others = [f for f in miss if f not in unitless]
-            lines = []
-            if unitless:
-                lines.append("请选择 " + "、".join(intake.LABEL[f] for f in unitless)
-                             + " 的单位。")
-            for f in others:
-                lines.append(intake.question(f))
-            st.caption("待补充：" + "；".join(lines))
+        with st.expander("导入 CSV 参数表"):
+            with st.form("csv_form", clear_on_submit=True):
+                up_csv = st.file_uploader("选择 CSV 文件", type=["csv"])
+                with st.expander("CSV 格式"):
+                    st.code(",".join(intake.CSV_COLS) + "\n250,100,6,10,20,Q235B,9,mm")
+                if st.form_submit_button("导入参数"):
+                    if up_csv is None:
+                        st.warning("请先选择文件。")
+                    else:
+                        try:
+                            cand = intake.parse_plate_csv(up_csv.getvalue())
+                        except intake.IntakeError as e:
+                            _say("system", f"参数表无法读取：{e}")
+                        else:
+                            draft, conf, revs = intake.merge(ss.draft, cand)
+                            ss.draft = draft
+                            ss.confirm_snap = None
+                            for _f, _old, _new in revs:
+                                _say("system", f"已更新{intake.LABEL[_f]}：{_old.value}{_old.unit} → "
+                                               f"{_new.value}{_new.unit}。")
+                            if conf:
+                                _say("system", "、".join(intake.LABEL[c] for c in conf)
+                                     + " 不一致，请选择采用值。")
 
-        if not miss and not conflicts:
-            spec = intake.to_spec(ss.draft)
-            _m = float(ss.draft["margin"].value)
-            st.caption(f"四角各一孔，孔心到相邻两边的距离均为 {_m:g} mm。")
-            if st.button("确认参数并生成验收", type="primary", use_container_width=True, key="chat_go"):
-                ss.confirm_snap = dict(spec)
-                ss.chat_run = run_generate(
-                    spec, "不动它（正常出图）",
-                    extra_lines=["需求依据：" + intake.source_digest(ss.draft)],
-                )
-            if ss.chat_run:
-                st.divider()
-                render_result(ss.chat_run, "chat", allow_dxf=True)
+        if ss.chat_log:
+            for role, text in ss.chat_log[-10:]:
+                with st.chat_message("user" if role == "user" else "assistant"):
+                    st.markdown(text)
+
+        if ss.draft:
+            st.markdown("**待确认参数**")
+            st.dataframe(intake.confirm_rows(ss.draft), use_container_width=True, hide_index=True)
+
+            conflicts = [f for f, c in ss.draft.items() if c.status == "conflict"]
+            picks = {}
+            if conflicts:
+                st.markdown("**请选择采用值**")
+                for f in conflicts:
+                    opts = intake.conflict_options(ss.draft[f])
+                    picks[f] = st.radio(intake.LABEL[f], opts, key=f"cf_{f}",
+                                        horizontal=True, label_visibility="collapsed")
+                if st.button("应用选择", key="cf_apply"):
+                    for f, pick in picks.items():
+                        opts = intake.conflict_options(ss.draft[f])
+                        ss.draft[f] = intake.resolve_conflict(ss.draft[f], opts.index(pick))
+                    ss.confirm_snap = None
+                    st.rerun()
+
+            miss = intake.missing(ss.draft)
+            if miss and not conflicts:
+                unitless = [f for f in miss
+                            if ss.draft.get(f) is not None and ss.draft[f].status == "unit_missing"]
+                others = [f for f in miss if f not in unitless]
+                lines = []
+                if unitless:
+                    lines.append("请选择 " + "、".join(intake.LABEL[f] for f in unitless)
+                                 + " 的单位。")
+                for f in others:
+                    lines.append(intake.question(f))
+                st.caption("待补充：" + "；".join(lines))
+
+            if not miss and not conflicts:
+                spec = intake.to_spec(ss.draft)
+                _m = float(ss.draft["margin"].value)
+                st.caption(f"四角各一孔，孔心到相邻两边的距离均为 {_m:g} mm。")
+                if st.button("确认参数并生成验收", type="primary",
+                             use_container_width=True, key="chat_go"):
+                    ss.confirm_snap = dict(spec)
+                    ss.chat_run = run_generate(
+                        spec, "不动它（正常出图）",
+                        extra_lines=["需求依据：" + intake.source_digest(ss.draft)],
+                    )
+
+    with col_chat_result:
+        if ss.chat_run:
+            render_result(ss.chat_run, "chat", allow_dxf=True)
+        else:
+            _placeholder("说完需求、确认参数后，图纸与验收结果出现在这里。")
 
 st.divider()
 st.markdown(f'<div class="df-foot"><span>DrawingForge</span>'

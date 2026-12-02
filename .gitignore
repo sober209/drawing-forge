@@ -1,7 +1,8 @@
-﻿out/
+out/
 __pycache__/
 *.pyc
 .venv/
 .vs/
 *.report.json
 .codex_task.md
+_*.py

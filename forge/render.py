@@ -331,15 +331,32 @@ def preview(dxf_path: str | Path, png_path: str | Path, dpi: int = 200) -> Path:
             e.dxf.style = "CJK"
 
 
-    fig = plt.figure(figsize=(12, 12))
+    from ezdxf import bbox as _bbox
+    ext = _bbox.extents(doc.modelspace())
+    if ext.has_data:
+        w = max(ext.size.x, 1.0)
+        h = max(ext.size.y, 1.0)
+        pad = 0.01 * max(w, h)
+        ax_xlim = (ext.extmin.x - pad, ext.extmax.x + pad)
+        ax_ylim = (ext.extmin.y - pad, ext.extmax.y + pad)
+    else:
+        w, h, ax_xlim, ax_ylim = 420.0, 297.0, (0, 420), (0, 297)
+
+    # 画布比 = 图纸比，避免正方形画布给横版图留下大片空白
+    scale = 12.0 / max(w, h)
+    fig = plt.figure(figsize=(w * scale, h * scale))
     ax = fig.add_axes([0, 0, 1, 1])
     ax.set_axis_off()
+    ax.set_xlim(*ax_xlim)
+    ax.set_ylim(*ax_ylim)
     ctx = RenderContext(doc)
     out = MatplotlibBackend(ax)
     config = Configuration(color_policy=ColorPolicy.BLACK,
                            background_policy=BackgroundPolicy.WHITE)
     Frontend(ctx, out, config=config).draw_layout(doc.modelspace(), finalize=True)
-    fig.savefig(str(png_path), dpi=dpi, facecolor="white")
+    ax.set_xlim(*ax_xlim)
+    ax.set_ylim(*ax_ylim)
+    fig.savefig(str(png_path), dpi=dpi, facecolor="white", bbox_inches=None)
     plt.close(fig)
     return Path(png_path)
 
