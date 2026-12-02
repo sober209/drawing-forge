@@ -26,7 +26,13 @@ def build_report(*, filename: str, dxf_bytes: bytes, name: str, material: str,
                  general_checks=None) -> str:
     s = summary_
     when = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    verdict = "不可交付（存在硬性错误）" if s["硬性错误"] else "可交付（已覆盖检查项全部通过）"
+    warn = s["检查项"] - s["通过"]
+    if s["硬性错误"]:
+        verdict = f"检查未通过（{s['硬性错误']} 项硬性错误）"
+    elif warn:
+        verdict = f"存在 {warn} 项提示，未发现硬性错误"
+    else:
+        verdict = f"本次检查全部通过（共 {s['检查项']} 项）"
 
     lines: list[str] = []
     lines.append(f"# 图纸验收报告 · {name}")
