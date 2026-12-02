@@ -61,17 +61,34 @@ def _outline_bbox(f: Facts):
 
 
 def _hole_centers(f: Facts) -> list[tuple[float, float, float]]:
-    return [(c["x"], c["y"], c["r"] * 2) for c in f.hole_circles()]
+    """孔的圆心，**归一化到轮廓中心**。
+
+    图在 A3 图幅里是居中摆放的，坐标已经不是以零件中心为原点；
+    外部上传的 DXF 更是随便放在哪。所以位置类检查必须与绝对坐标无关，
+    只跟"孔相对轮廓中心在哪"有关。
+    """
+    bb = _outline_bbox(f)
+    cx = (bb[0] + bb[2]) / 2 if bb else 0.0
+    cy = (bb[1] + bb[3]) / 2 if bb else 0.0
+    return [(c["x"] - cx, c["y"] - cy, c["r"] * 2) for c in f.hole_circles()]
 
 
 def _title(f: Facts) -> dict[str, str]:
-    """标题栏是「标签 → 值」的竖排两列，按出现顺序两两配对。"""
+    """标题栏是「左标签 + 同基线靠右的值」。
+
+    旧实现按"出现顺序取下一个文字"配对，标题栏一加字段（设计/校对/审核/版本）
+    就会配错。改成空间配对：同一个 y 行、位于标签右侧、x 最近的那条。
+    """
     title: dict[str, str] = {}
-    texts = [t["content"].strip() for t in f.texts]
-    labels = {"零件名称", "材料", "数量", "比例", "日期", "图号"}
-    for i, t in enumerate(texts):
-        if t in labels and i + 1 < len(texts):
-            title.setdefault(t, texts[i + 1].strip())
+    labels = ("零件名称", "材料", "数量", "比例", "图号", "版本", "日期", "单位")
+    for t in f.texts:
+        content = t["content"].strip()
+        if content in labels and content not in title:
+            right = [u for u in f.texts
+                     if abs(u["y"] - t["y"]) < 1.0 and u["x"] > t["x"]
+                     and u["content"].strip() not in labels]
+            if right:
+                title[content] = min(right, key=lambda u: u["x"])["content"].strip()
     return title
 
 
@@ -179,8 +196,8 @@ def _audit_flange(m: Manifest, f: Facts, holes) -> list[Check]:
     out.append(Check("螺栓孔径", f"Ø{m.hole_d:g}",
                      "全部一致" if not bad_d else "异常 " + " ".join(bad_d), not bad_d))
 
-    # 逐孔半径：以**外圆圆心**为基准，整组平移会被抓到
-    radii = [math.hypot(x - outer["x"], y - outer["y"]) for x, y, _ in holes]
+    # 逐孔半径：以**轮廓中心**（holes 已归一化到 0,0）为基准，整组平移会被抓到
+    radii = [math.hypot(x, y) for x, y, _ in holes]
     worst_i = max(range(len(radii)), key=lambda i: abs(radii[i] - m.pcd / 2))
     worst = radii[worst_i]
     wx, wy, _ = holes[worst_i]
@@ -191,7 +208,7 @@ def _audit_flange(m: Manifest, f: Facts, holes) -> list[Check]:
 
     # 均布角度
     if m.hole_n >= 3 and len(holes) >= 3:
-        angles = sorted(math.degrees(math.atan2(y - outer["y"], x - outer["x"])) % 360
+        angles = sorted(math.degrees(math.atan2(y, x)) % 360
                         for x, y, _ in holes)
         gaps = [(angles[(i + 1) % len(angles)] - angles[i]) % 360 for i in range(len(angles))]
         step = 360.0 / m.hole_n

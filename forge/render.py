@@ -13,7 +13,8 @@ from pathlib import Path
 import ezdxf
 from ezdxf.enums import TextEntityAlignment
 
-from .schema import Manifest
+from . import frame
+from .schema import Manifest, ManifestError
 
 LAYERS = {
     "OUTLINE": 7,   # 轮廓
@@ -31,9 +32,11 @@ def _new_doc():
     doc = ezdxf.new("R2018", setup=True)
     doc.header["$INSUNITS"] = 4      # 毫米
     doc.header["$MEASUREMENT"] = 1   # 公制
+    # 线宽按制图层级：轮廓粗实线 0.50，其余细线 0.25（GB/T 4457.4 常用做法）
     for name, color in LAYERS.items():
         if name not in doc.layers:
-            doc.layers.add(name, color=color)
+            doc.layers.add(name, color=color,
+                           lineweight=50 if name == "OUTLINE" else 25)
     return doc, doc.modelspace()
 
 
@@ -174,8 +177,41 @@ def _hole_label(m: Manifest) -> str:
     return " / ".join(f"Ø{d:g}" for d in ds) + f"（共 {len(m.holes)} 孔）"
 
 
+def _hole_rows(m: Manifest):
+    """孔表要的行。法兰的螺栓孔是按 PCD 生成的，不在 m.holes 里，得单独算。"""
+    from types import SimpleNamespace
+
+    if m.part == "flange":
+        if not (m.hole_n and m.hole_d):
+            return []
+        out = []
+        for i in range(m.hole_n):
+            a = 2 * math.pi * i / m.hole_n + math.pi / 2
+            out.append(SimpleNamespace(d=m.hole_d,
+                                       x=m.pcd / 2 * math.cos(a),
+                                       y=m.pcd / 2 * math.sin(a)))
+        return out
+    return list(m.holes)
+
+
 def build(m: Manifest, out_dxf: str | Path) -> Path:
+    """出图：零件画在 A3 图幅的绘图区里，带图框、标题栏、技术要求、孔表。
+
+    零件先按 1:1 画在原点附近，量出真实外接框后再整体平移进绘图区居中——
+    这样标注数值仍然是真实尺寸，不会因为排版而变。
+    """
+    from ezdxf import bbox as ezbbox
+
+    if not frame.fits(m):
+        w, h = frame.part_extent(m)
+        raise ManifestError(
+            f"零件外形 {w:g}×{h:g} mm 超出 A3 图幅 1:1 绘图区"
+            f"（可用 {frame.AREA[2] - frame.AREA[0]:g}×{frame.AREA[3] - frame.AREA[1]:g} mm），"
+            "请缩小尺寸或分两张图。"
+        )
+
     doc, msp = _new_doc()
+    n0 = len(msp)
     if m.part == "plate":
         render_plate(msp, m)
     elif m.part == "flange":
@@ -183,12 +219,28 @@ def build(m: Manifest, out_dxf: str | Path) -> Path:
     else:
         render_bracket(msp, m)
 
-    # 先量出零件占多大，再把标题栏放到它下面，避免压图
-    from ezdxf import bbox as ezbbox
-    box = ezbbox.extents(msp)
-    x0 = box.extmin.x
-    y0 = box.extmin.y - 52
-    _title_block(msp, m, x0, y0)
+    part = list(msp)[n0:]
+    box = ezbbox.extents(part)
+    ax0, ay0, ax1, ay1 = frame.AREA
+    dx = (ax0 + ax1) / 2 - (box.extmin.x + box.extmax.x) / 2
+    dy = (ay0 + ay1) / 2 - (box.extmin.y + box.extmax.y) / 2
+    for e in part:
+        e.translate(dx, dy, 0)
+
+    frame.draw_frame(msp)
+    frame.draw_title(
+        msp, m,
+        number=f"DF-{m.part.upper()}-001",
+        scale=frame.scale_label(m),
+        version="A",
+        designer="姚鸿韬",
+        checker="—",
+        reviewer="—",
+        approver="—",
+    )
+    frame.draw_notes(msp)
+    frame.draw_projection_symbol(msp)
+    frame.draw_hole_table(msp, _hole_rows(m))
 
     out = Path(out_dxf)
     out.parent.mkdir(parents=True, exist_ok=True)
