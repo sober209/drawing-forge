@@ -212,22 +212,27 @@ def parse_plate_csv(data: bytes) -> dict[str, Cand]:
 def merge(draft: dict[str, Cand], new: dict[str, Cand]) -> tuple[dict[str, Cand], list[str]]:
     """把新候选并进草稿。同一字段两次来源值不同 → 标冲突，**不覆盖**。
 
+    特别注意：新话里同一个字段**没写单位**时，不能默默沿用上一次的值——
+    那正是"看起来对、其实没依据"的地方。这种情况一律退回 unit_missing，卡住生成，
+    等用户把单位补上。
+
     返回 (草稿, 冲突字段名列表)。冲突未解决前禁止生成。
     """
     conflicts: list[str] = []
     for name, cand in new.items():
         old = draft.get(name)
-        if old is None or old.status != "ok" or old.value is None:
+        if cand.value is None:
+            # 单位缺失 / 解析不出值：覆盖掉旧值，宁可卡住也不假装沿用
             draft[name] = cand
             continue
-        if cand.value is None:
+        if old is None or old.status != "ok" or old.value is None:
+            draft[name] = cand
             continue
         if cand.value != old.value:
             merged = Cand(value=None, raw=f"{old.raw}（{old.source}） vs {cand.raw}（{cand.source}）",
                           source="冲突", status="conflict")
-            merged_conflict = {"old": old, "new": cand}
             draft[name] = merged
-            draft[name]._conflict = merged_conflict  # type: ignore[attr-defined]
+            draft[name]._conflict = {"old": old, "new": cand}  # type: ignore[attr-defined]
             conflicts.append(name)
     return draft, conflicts
 
@@ -247,6 +252,34 @@ def resolve_conflict(cand: Cand, option_index: int) -> Cand:
     pick = c["old"] if option_index == 0 else c["new"]
     return Cand(value=pick.value, unit=pick.unit, raw=f"{pick.raw}（{pick.source}，人工选定）",
                 source=pick.source, status="ok")
+
+
+def apply_unit_statement(draft: dict[str, Cand], text: str) -> list[str]:
+    """处理"单位都是毫米"这类补单位的一句话。
+
+    只在**整句没有数字**时才生效——有数字就说明是在改值，不在这里处理。
+    返回被补齐的字段名。
+    """
+    t = (text or "").strip().lower()
+    if not t or re.search(r"\d", t):
+        return []
+    if re.search(r"毫米|mm", t):
+        unit = "mm"
+    elif re.search(r"厘米|cm", t):
+        unit = "cm"
+    else:
+        return []
+    fixed: list[str] = []
+    for name, c in list(draft.items()):
+        if c.status != "unit_missing":
+            continue
+        m = re.search(r"(\d+(?:\.\d+)?)", c.raw)
+        if not m:
+            continue
+        draft[name] = Cand(value=to_mm(float(m.group(1)), unit), unit="mm",
+                           raw=f"{c.raw}，补单位 {unit}", source=c.source, status="ok")
+        fixed.append(name)
+    return fixed
 
 
 def missing(draft: dict[str, Cand]) -> list[str]:

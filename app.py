@@ -377,6 +377,12 @@ with tab_chat:
         sent = st.form_submit_button("发送", type="primary", use_container_width=True)
     if sent and msg.strip():
         _say("user", msg.strip())
+        fixed = intake.apply_unit_statement(ss.draft, msg)
+        if fixed:
+            ss.confirm_snap = None
+            _say("system", "补上单位了：" + "、".join(intake.LABEL[f] for f in fixed)
+                 + "。按毫米计。")
+            st.rerun()
         try:
             cand = intake.parse_plate_message(msg)
         except intake.UnsupportedError as e:
@@ -441,14 +447,16 @@ with tab_chat:
             if conflicts:
                 st.info("先把上面的冲突选定，剩下的我再问。")
             else:
-                qs = []
-                for f in miss:
-                    c = ss.draft.get(f)
-                    if c is not None and c.status == "unit_missing":
-                        qs.append(f"**{intake.LABEL[f]}** 没写单位（{c.raw}）。是毫米还是厘米？")
-                    else:
-                        qs.append(intake.question(f))
-                st.info("还差这些：\n\n" + "\n\n".join(qs))
+                unitless = [f for f in miss
+                            if ss.draft.get(f) is not None and ss.draft[f].status == "unit_missing"]
+                others = [f for f in miss if f not in unitless]
+                lines = []
+                if unitless:
+                    lines.append("**" + "、".join(intake.LABEL[f] for f in unitless)
+                                 + "** 都没写单位——是毫米还是厘米？回一句「都是毫米」就行。")
+                for f in others:
+                    lines.append(intake.question(f))
+                st.info("还差这些：\n\n" + "\n\n".join(lines))
         else:
             spec = intake.to_spec(ss.draft)
             _m = float(ss.draft["margin"].value)
