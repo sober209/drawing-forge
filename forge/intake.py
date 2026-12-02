@@ -280,23 +280,37 @@ def confirm_rows(draft: dict[str, Cand]) -> list[dict]:
 
 
 def to_spec(draft: dict[str, Cand]) -> dict:
-    """只有全部一致时才吐 spec。"""
+    """只有全部一致时才吐 spec。
+
+    「孔心距边」不是 Manifest 的字段——它是**约定**：四角各一孔，孔心到两条边的距离都等于 margin。
+    所以这里由确定性代码算出四个坐标，而不是让模型去"理解"。确认单上会把这条约定写明。
+    """
     miss = missing(draft)
     if miss:
         raise IntakeError("还缺：" + "、".join(LABEL[m] for m in miss))
-    spec = {
+    L = float(draft["length"].value)
+    W = float(draft["width"].value)
+    d = float(draft["hole_d"].value)
+    m = float(draft["margin"].value)
+    if m <= 0:
+        raise IntakeError("孔心距边必须大于 0。")
+    if m - d / 2.0 < 0:
+        raise IntakeError(f"孔心距边 {m:g} 小于孔半径 {d / 2:g}，孔会跑到板外。")
+    hx, hy = L / 2.0 - m, W / 2.0 - m
+    holes = [{"x": sx * hx, "y": sy * hy, "d": d} for sx in (-1, 1) for sy in (-1, 1)]
+    return {
         "part": "plate",
         "name": "安装底板",
         "material": str(draft["material"].value),
         "qty": int(draft["qty"].value),
         "units": "mm",
-        "length": float(draft["length"].value),
-        "width": float(draft["width"].value),
+        "length": L,
+        "width": W,
         "thickness": float(draft["thickness"].value),
-        "hole_d": float(draft["hole_d"].value),
-        "margin": float(draft["margin"].value),
+        "hole_d": d,
+        "holes": holes,
+        "note": f"四角通孔 Ø{d:g}，孔心距边 {m:g}",
     }
-    return spec
 
 
 def source_digest(draft: dict[str, Cand]) -> str:

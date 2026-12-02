@@ -1,4 +1,4 @@
-﻿"""DrawingForge · 网页版
+"""DrawingForge · 网页版
 
 产品定位（codex 评审后重排）：
   这不是"参数表单小玩具"，是**图纸验收台**——出图只是入口，价值在"能不能判断图纸对不对"。
@@ -451,9 +451,10 @@ with tab_chat:
                 st.info("还差这些：\n\n" + "\n\n".join(qs))
         else:
             spec = intake.to_spec(ss.draft)
+            _m = float(ss.draft["margin"].value)
             st.success(
                 f"**确认单**：安装底板 {spec['length']:g} × {spec['width']:g} × {spec['thickness']:g} mm，"
-                f"四角通孔 Ø{spec['hole_d']:g}，孔心距边 {spec['margin']:g} mm，"
+                f"四角通孔 Ø{spec['hole_d']:g}，孔心距边 {_m:g} mm，"
                 f"{spec['material']}，数量 {spec['qty']}。\n\n"
                 "四孔位置是按「孔心距边」用模板算出来的——这一点写在确认单里，不藏在代码里。"
             )
