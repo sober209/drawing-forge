@@ -16,7 +16,7 @@ from forge.render import build, preview
 from forge.report import build_report, sha256, RULE_VERSION
 from forge.schema import Manifest, ManifestError
 from cli import tamper, shift_holes
-from ui import render_shell, render_gallery, showcase_enabled
+from ui.presentation import render_shell, render_gallery, showcase_enabled
 
 st.set_page_config(page_title="DrawingForge · 图纸验收台", page_icon=":material/design_services:",
                    layout="wide", initial_sidebar_state="collapsed")
