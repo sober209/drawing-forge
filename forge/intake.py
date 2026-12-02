@@ -66,10 +66,11 @@ class Cand:
     raw: str = ""           # 原话片段，用于"依据"展示
     source: str = ""        # 对话 / CSV
     status: str = "ok"      # ok | unit_missing | conflict
+    extractor: str = ""     # AI 服务与模型；与原文依据分开保存
 
     def as_dict(self) -> dict:
         return {"value": self.value, "unit": self.unit, "raw": self.raw,
-                "source": self.source, "status": self.status}
+                "source": self.source, "status": self.status, "extractor": self.extractor}
 
 
 # ---------------------------------------------------------------- 数字与单位
@@ -262,7 +263,7 @@ def resolve_conflict(cand: Cand, option_index: int) -> Cand:
         return cand
     pick = c["old"] if option_index == 0 else c["new"]
     return Cand(value=pick.value, unit=pick.unit, raw=f"{pick.raw}（{pick.source}，人工选定）",
-                source=pick.source, status="ok")
+                source=pick.source, status="ok", extractor=pick.extractor)
 
 
 def apply_unit_statement(draft: dict[str, Cand], text: str) -> list[str]:
@@ -288,7 +289,7 @@ def apply_unit_statement(draft: dict[str, Cand], text: str) -> list[str]:
         if not m:
             continue
         draft[name] = Cand(value=to_mm(float(m.group(1)), unit), unit="mm",
-                           raw=f"{c.raw}，补单位 {unit}", source=c.source, status="ok")
+                           raw=f"{c.raw}，补单位 {unit}", source=c.source, status="ok", extractor=c.extractor)
         fixed.append(name)
     return fixed
 
@@ -313,7 +314,7 @@ def confirm_rows(draft: dict[str, Cand]) -> list[dict]:
         if c is None:
             rows.append({"参数": LABEL[f], "值": "—", "单位": "", "依据": "未提供", "状态": "缺失"})
         elif c.status == "unit_missing":
-            rows.append({"参数": LABEL[f], "值": c.raw, "单位": "", "依据": c.source, "状态": "缺单位"})
+            rows.append({"参数": LABEL[f], "值": "—", "单位": "", "依据": c.raw, "状态": "缺单位"})
         elif c.status == "conflict":
             rows.append({"参数": LABEL[f], "值": "两个来源不一致", "单位": "",
                          "依据": c.raw, "状态": "冲突"})
@@ -363,5 +364,6 @@ def source_digest(draft: dict[str, Cand]) -> str:
     for f in FIELDS:
         c = draft.get(f)
         if c and c.status == "ok":
-            parts.append(f"{LABEL[f]}={c.value}{c.unit or ''}（{c.raw}，{c.source}）")
+            method = f"，{c.extractor}" if c.extractor else ""
+            parts.append(f"{LABEL[f]}={c.value}{c.unit or ''}（{c.raw}，{c.source}{method}）")
     return "；".join(parts)

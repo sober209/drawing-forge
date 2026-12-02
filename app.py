@@ -19,6 +19,7 @@ from forge.schema import Manifest, ManifestError
 from cli import tamper, shift_holes
 from ui.presentation import render_shell, render_gallery, showcase_enabled
 from ui.ai_settings import configs as ai_configs
+from ui.ai_review import render_confirmation, render_usage
 
 st.set_page_config(page_title="DrawingForge · 图纸验收台", page_icon=":material/design_services:",
                    layout="wide", initial_sidebar_state="collapsed")
@@ -388,7 +389,8 @@ with tab_chat:
                     with st.spinner(f"{ai_intake.LABELS[provider]} 正在整理需求…"):
                         ai_result = ai_intake.parse_message(msg, available_ai[provider])
                     cand = ai_result.candidates
-                    ss.ai_usage = {"服务": ai_intake.LABELS[provider], "模型": ai_result.model, **ai_result.usage}
+                    ss.ai_usage = {"服务": ai_intake.LABELS[provider], "模型": ai_result.model,
+                                   **ai_result.usage, "费用估算": ai_result.cost}
                     _say("system", f"{ai_intake.LABELS[provider]} 已提取 {len(cand)} 项候选参数，请核对下方原文依据；缺失项不会自动补齐。")
                 else:
                     cand = intake.parse_plate_message(msg)
@@ -436,13 +438,11 @@ with tab_chat:
                 with st.chat_message("user" if role == "user" else "assistant"):
                     st.markdown(text)
         if ss.ai_usage:
-            with st.expander("最近一次 AI 调用"):
-                st.json(ss.ai_usage)
-                st.caption("用量来自服务商返回的 token 统计；费用以服务商账单为准。本应用不自动切换或同时调用另一家服务。")
+            render_usage(ss.ai_usage)
 
         if ss.draft:
             st.markdown("**待确认参数**")
-            st.dataframe(intake.confirm_rows(ss.draft), use_container_width=True, hide_index=True)
+            render_confirmation(ss.draft)
 
             conflicts = [f for f, c in ss.draft.items() if c.status == "conflict"]
             picks = {}

@@ -44,7 +44,8 @@ class AIIntakeTests(unittest.TestCase):
         candidates = ai.validate_candidates(data, TEXT, self.config)
         self.assertEqual(intake.missing(candidates), [])
         self.assertEqual(candidates["length"].value, 200)
-        self.assertIn("DeepSeek", candidates["length"].raw)
+        self.assertEqual(candidates["length"].raw, "长度二十厘米")
+        self.assertIn("DeepSeek", candidates["length"].extractor)
         self.assertEqual(intake.to_spec(candidates)["holes"][0], {"x": -85, "y": -45, "d": 8})
 
     def test_fabricated_evidence_and_values_are_rejected(self):
@@ -102,6 +103,7 @@ class AIIntakeTests(unittest.TestCase):
                     result = ai.parse_message(TEXT, ai.Config(provider, "unit-test-key", "test-model"))
                 self.assertEqual(result.candidates["length"].value, 200)
                 self.assertEqual(result.usage, {"total_tokens": 12})
+                self.assertEqual(result.cost["status"], "unavailable")
                 request.assert_called_once()
                 sent = request.call_args.args[0]
                 self.assertEqual(sent.full_url, ai.ENDPOINTS[provider])

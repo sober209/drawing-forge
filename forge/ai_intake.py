@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from . import intake
+from .ai_cost import estimate_cost, usage_counts
 
 MAX_TEXT = 4000
 MAX_RESPONSE = 128 * 1024
@@ -30,6 +31,7 @@ class Config:
     provider: str
     api_key: str = ""
     model: str = ""
+    pricing: Mapping | None = None
 
     @property
     def ready(self):
@@ -42,6 +44,7 @@ class Result:
     provider: str
     model: str
     usage: dict[str, int]
+    cost: dict | None = None
 
 
 def load_configs(secrets: Mapping | None = None, environ: Mapping | None = None):
@@ -58,7 +61,7 @@ def load_configs(secrets: Mapping | None = None, environ: Mapping | None = None)
         default_model = "deepseek-flash" if provider == "deepseek" else ""
         model = env.get(f"DRAWINGFORGE_{provider.upper()}_MODEL") or values.get("model", default_model)
         configs[provider] = Config(provider, key.strip() if isinstance(key, str) else "",
-                                   model.strip() if isinstance(model, str) else "")
+                                   model.strip() if isinstance(model, str) else "", values.get("pricing"))
     return configs
 
 
@@ -148,13 +151,14 @@ def validate_candidates(payload: dict, text: str, config: Config):
                 if not found_units and global_unit:
                     found_units = {UNITS[global_unit.group(1).lower()]}
                 if not found_units:
-                    result[name] = intake.Cand(raw=evidence, source="对话", status="unit_missing")
+                    result[name] = intake.Cand(raw=evidence, source="对话", status="unit_missing",
+                                               extractor=f"{LABELS[config.provider]} / {config.model}")
                     continue
                 if len(found_units) != 1 or unit not in found_units:
                     raise AIError("AI 给出的单位与原文不一致，请明确每个尺寸的单位。")
                 actual = intake.to_mm(value, unit)
         result[name] = intake.Cand(value=actual, unit="mm" if name not in ("material", "qty") else "",
-                                   raw=f"{evidence}〔{LABELS[config.provider]} / {config.model} 提取〕", source="对话")
+                                   raw=evidence, source="对话", extractor=f"{LABELS[config.provider]} / {config.model}")
     return result
 
 
@@ -206,16 +210,15 @@ def parse_message(text: str, config: Config) -> Result:
             if choice.get("finish_reason") != "stop":
                 raise AIError("AI 回复未完整结束，请缩短需求后重试。")
             content = choice["message"]["content"]
-            token_keys = ("prompt_tokens", "completion_tokens", "total_tokens")
         else:
             if data.get("status") != "completed":
                 raise AIError("AI 回复未完整结束，请缩短需求后重试。")
             content = "".join(item["text"] for output in data["output"] if output.get("type") == "message"
                               for item in output.get("content", []) if item.get("type") == "output_text")
-            token_keys = ("input_tokens", "output_tokens", "total_tokens")
         payload = json.loads(content)
-        usage = {key: value for key in token_keys if isinstance(value := (data.get("usage") or {}).get(key), int) and not isinstance(value, bool) and value >= 0}
-        return Result(validate_candidates(payload, text, config), config.provider, config.model, usage)
+        usage = usage_counts(config.provider, data.get("usage"))
+        return Result(validate_candidates(payload, text, config), config.provider, config.model, usage,
+                      estimate_cost(config.provider, config.model, usage, config.pricing))
     except AIError:
         raise
     except intake.UnsupportedError:
