@@ -1,0 +1,52 @@
+:root {
+    --page-bg:#fcfcfd; --surface:#f9f9fb; --control:#f0f0f3; --control-hover:#e8e8ec;
+    --border-subtle:#d9d9e0; --border:#cdced6; --border-hover:#b9bbc6;
+    --muted:#60646c; --text:#1c2024;
+    --accent:#3e63dd; --accent-hover:#3358d4; --accent-text:#3a5bc7; --accent-soft:#edf2fe;
+    --success-bg:#e6f6eb; --success-border:#8eceaa; --success-text:#218358;
+    --warning-bg:#fff7c2; --warning-border:#e9c162; --warning-text:#ab6400;
+    --danger-bg:#feebec; --danger-border:#f4a9aa; --danger-text:#ce2c31;
+  }
+  .block-container { max-width: 1440px; padding-left: 1.5rem; padding-right: 1.5rem; padding-top: 1.6rem; padding-bottom: 2.4rem; font-size: 14px; }
+  h1 { font-size: 24px !important; letter-spacing: 0; font-weight: 650; margin: 0 0 .1rem; }
+  h2, h3, h4 { font-size: 14px !important; font-weight: 600; letter-spacing: 0; }
+  p, li, label, .stMarkdown, [data-testid="stWidgetLabel"] { font-size: 14px; }
+  [data-testid="stCaptionContainer"], caption, small { font-size: 12px !important; color: var(--muted); }
+  [data-testid="stAppViewContainer"] { background: var(--page-bg); }
+  hr { border: 0; border-top: .5px solid var(--border-subtle); margin: 1.5rem 0; }
+
+  .stButton > button, .stDownloadButton > button, [data-testid="stPopover"] button {
+    border-radius: 4px; border: .5px solid var(--border); box-shadow: none;
+    font-size: 14px; transition: background-color 250ms ease-out, border-color 250ms ease-out, color 250ms ease-out;
+  }
+  .stButton > button:hover, .stDownloadButton > button:hover, [data-testid="stPopover"] button:hover {
+    border-color: var(--border-hover); background: var(--control-hover);
+  }
+  .stButton > button[kind="primary"] { background: var(--accent); border-color: var(--accent); color: #fcfcfd; }
+  .stButton > button[kind="primary"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+  [data-testid="stTextInput"] input, [data-testid="stNumberInput"] input,
+  [data-testid="stFileUploaderDropzone"] {
+    border-radius: 4px; box-shadow: none; font-size: 14px;
+  }
+  [data-testid="stFileUploaderDropzone"] { border: .5px dashed var(--border); background: var(--surface); }
+  [data-testid="stTable"], [data-testid="stDataFrame"] { border: .5px solid var(--border-subtle); border-radius: 4px; }
+  [data-testid="stAlert"] { border-radius: 4px; border-width: .5px; font-size: 14px; }
+  [data-testid="stExpander"] details, [data-testid="stForm"] { border: .5px solid var(--border-subtle); border-radius: 6px; }
+  [data-testid="stExpander"] summary { font-size: 14px; }
+  [data-testid="stForm"] { padding: 1rem 1rem .5rem; }
+  .stTabs [data-baseweb="tab-list"] { gap: 1.4rem; border-bottom: .5px solid var(--border-subtle); }
+  .stTabs [data-baseweb="tab"] { font-size: 14px; padding: .4rem 0; }
+  .stTabs [aria-selected="true"] { color: var(--text); font-weight: 600; }
+
+  .df-status { display:flex; gap:.5rem; align-items:baseline; margin:.2rem 0 .9rem; }
+  .df-status .t { font-size: 14px; font-weight: 600; }
+  .df-status .d { font-size: 12px; color: var(--muted); }
+  .df-pass { color: var(--success-text); }
+  .df-warn { color: var(--warning-text); }
+  .df-fail { color: var(--danger-text); }
+  .df-meta { font-size: 12px; color: var(--muted); line-height: 1.7; }
+  .df-foot { display:flex; justify-content:space-between; font-size:12px; color: var(--muted); }
+  .df-empty { font-size: 12px; color: var(--muted); line-height: 1.8;
+              border: .5px dashed var(--border-subtle); border-radius: 6px;
+              padding: 1.4rem 1rem; text-align: center; background: var(--surface); }

@@ -1,5 +1,15 @@
 # DrawingForge · 图纸交付前的自动校验环节
 
+## 界面演示与本地运行
+
+新增苹果风格首页与真实交互 UI Showcase，提供浅色/深色、系统外观跟随、零件卡片切换和弹窗。右上角“查看优化前”可一键恢复原工作台布局，参数与结果保留。
+
+```powershell
+& 'C:\Users\ASUS\AppData\Local\Programs\Python\Python312\python.exe' -m streamlit run app.py
+```
+
+设计依据、实测颜色对比度、浏览器验证及未覆盖范围见 [界面审查记录](docs/UI_REVIEW.md)。页面组件位于 `ui/`，生产运行使用原有 `requirements.txt`；浏览器复查工具的可选依赖在 `requirements-dev.txt`。
+
 > 把一句话变成一张能进车间的图纸，然后把图纸读回来，**证明它跟需求一致**。
 
 不是"AI 画图"，是**生成 + 验收**的闭环。核心价值不在画得多漂亮，在于出图之后那张**问题清单**。

@@ -1,11 +1,8 @@
-"""DrawingForge 图纸验收台
-
-页面只有三种字号（24 / 14 / 12），颜色来自 Radix Colors（Slate / Indigo / Green / Amber / Red），
-边线统一 0.5px，动效只保留颜色过渡（250ms ease-out）。
-"""
+"""DrawingForge 图纸验收台：独立回读验收与可交互设计展示。"""
 from __future__ import annotations
 
 import shutil
+from html import escape
 import tempfile
 from pathlib import Path
 
@@ -19,67 +16,12 @@ from forge.render import build, preview
 from forge.report import build_report, sha256, RULE_VERSION
 from forge.schema import Manifest, ManifestError
 from cli import tamper, shift_holes
+from ui import render_shell, render_gallery
 
-st.set_page_config(page_title="图纸验收台", page_icon="📐",
+st.set_page_config(page_title="DrawingForge · 图纸验收台", page_icon=":material/design_services:",
                    layout="wide", initial_sidebar_state="collapsed")
 
-CSS = """
-<style>
-  :root {
-    --page-bg:#fcfcfd; --surface:#f9f9fb; --control:#f0f0f3; --control-hover:#e8e8ec;
-    --border-subtle:#d9d9e0; --border:#cdced6; --border-hover:#b9bbc6;
-    --muted:#60646c; --text:#1c2024;
-    --accent:#3e63dd; --accent-hover:#3358d4; --accent-text:#3a5bc7; --accent-soft:#edf2fe;
-    --success-bg:#e6f6eb; --success-border:#8eceaa; --success-text:#218358;
-    --warning-bg:#fff7c2; --warning-border:#e9c162; --warning-text:#ab6400;
-    --danger-bg:#feebec; --danger-border:#f4a9aa; --danger-text:#ce2c31;
-  }
-  .block-container { max-width: 1440px; padding-left: 1.5rem; padding-right: 1.5rem; padding-top: 1.6rem; padding-bottom: 2.4rem; font-size: 14px; }
-  h1 { font-size: 24px !important; letter-spacing: 0; font-weight: 650; margin: 0 0 .1rem; }
-  h2, h3, h4 { font-size: 14px !important; font-weight: 600; letter-spacing: 0; }
-  p, li, label, .stMarkdown, [data-testid="stWidgetLabel"] { font-size: 14px; }
-  [data-testid="stCaptionContainer"], caption, small { font-size: 12px !important; color: var(--muted); }
-  [data-testid="stAppViewContainer"] { background: var(--page-bg); }
-  hr { border: 0; border-top: .5px solid var(--border-subtle); margin: 1.5rem 0; }
-
-  .stButton > button, .stDownloadButton > button, [data-testid="stPopover"] button {
-    border-radius: 4px; border: .5px solid var(--border); box-shadow: none;
-    font-size: 14px; transition: background-color 250ms ease-out, border-color 250ms ease-out, color 250ms ease-out;
-  }
-  .stButton > button:hover, .stDownloadButton > button:hover, [data-testid="stPopover"] button:hover {
-    border-color: var(--border-hover); background: var(--control-hover);
-  }
-  .stButton > button[kind="primary"] { background: var(--accent); border-color: var(--accent); color: #fcfcfd; }
-  .stButton > button[kind="primary"]:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-
-  [data-testid="stTextInput"] input, [data-testid="stNumberInput"] input,
-  [data-testid="stFileUploaderDropzone"] {
-    border-radius: 4px; box-shadow: none; font-size: 14px;
-  }
-  [data-testid="stFileUploaderDropzone"] { border: .5px dashed var(--border); background: var(--surface); }
-  [data-testid="stTable"], [data-testid="stDataFrame"] { border: .5px solid var(--border-subtle); border-radius: 4px; }
-  [data-testid="stAlert"] { border-radius: 4px; border-width: .5px; font-size: 14px; }
-  [data-testid="stExpander"] details, [data-testid="stForm"] { border: .5px solid var(--border-subtle); border-radius: 6px; }
-  [data-testid="stExpander"] summary { font-size: 14px; }
-  [data-testid="stForm"] { padding: 1rem 1rem .5rem; }
-  .stTabs [data-baseweb="tab-list"] { gap: 1.4rem; border-bottom: .5px solid var(--border-subtle); }
-  .stTabs [data-baseweb="tab"] { font-size: 14px; padding: .4rem 0; }
-  .stTabs [aria-selected="true"] { color: var(--text); font-weight: 600; }
-
-  .df-status { display:flex; gap:.5rem; align-items:baseline; margin:.2rem 0 .9rem; }
-  .df-status .t { font-size: 14px; font-weight: 600; }
-  .df-status .d { font-size: 12px; color: var(--muted); }
-  .df-pass { color: var(--success-text); }
-  .df-warn { color: var(--warning-text); }
-  .df-fail { color: var(--danger-text); }
-  .df-meta { font-size: 12px; color: var(--muted); line-height: 1.7; }
-  .df-foot { display:flex; justify-content:space-between; font-size:12px; color: var(--muted); }
-  .df-empty { font-size: 12px; color: var(--muted); line-height: 1.8;
-              border: .5px dashed var(--border-subtle); border-radius: 6px;
-              padding: 1.4rem 1rem; text-align: center; background: var(--surface); }
-</style>
-"""
-st.markdown(CSS, unsafe_allow_html=True)
+BEFORE_DESIGN = render_shell()
 
 
 def verdict_text(s):
@@ -167,7 +109,7 @@ def render_result(r: dict, key_prefix: str, allow_dxf: bool = True, meta: str = 
         f'<div class="df-status"><span class="t df-{kind}">{head}</span>'
         f'<span class="d">{sub}</span></div>', unsafe_allow_html=True)
     if meta:
-        st.markdown(f'<div class="df-meta">{meta}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="df-meta">{escape(meta)}</div>', unsafe_allow_html=True)
 
     warn = s["检查项"] - s["通过"]
     st.caption(f"共 {s['检查项']} 项，通过 {s['通过']} 项，硬性错误 {s['硬性错误']} 项，提示 {warn} 项")
@@ -246,9 +188,14 @@ def run_generate(spec: dict, mode: str = "不动它（正常出图）",
 
 
 # ---------------------------------------------------------------- 页头
+st.markdown('<div id="workspace"></div>', unsafe_allow_html=True)
+if not BEFORE_DESIGN:
+    st.markdown('<div class="df-overline">YOUR WORKSPACE</div>', unsafe_allow_html=True)
 head_l, head_r = st.columns([5, 1], vertical_alignment="center")
 with head_l:
-    st.title("图纸验收台")
+    st.title("图纸验收台" if BEFORE_DESIGN else "开始一张新图纸。")
+    if not BEFORE_DESIGN:
+        st.markdown('<div class="df-workspace-intro">确认参数，生成图纸，再用独立读图程序检查每一处。</div>', unsafe_allow_html=True)
 with head_r:
     with st.popover("检查范围"):
         st.markdown("**支持的零件**\n\n法兰、安装底板、L 形支架展开图。")
@@ -265,14 +212,24 @@ LEFT_RIGHT = [34, 66]
 
 
 def _placeholder(text: str) -> None:
-    st.markdown(f'<div class="df-empty">{text}</div>', unsafe_allow_html=True)
+    if BEFORE_DESIGN:
+        st.markdown(f'<div class="df-empty">{text}</div>', unsafe_allow_html=True)
+        return
+    st.markdown(
+        '<div class="df-empty"><div class="df-empty-symbol">'
+        '<svg viewBox="0 0 36 36" aria-hidden="true"><path d="M22 4H9a3 3 0 0 0-3 3v23a3 3 0 0 0 3 3h18a3 3 0 0 0 3-3V12Z"/>'
+        '<path d="M22 4v8h8"/><circle cx="17" cy="21" r="6"/><path d="M8 21h18M17 13v16"/></svg>'
+        '</div><h3>图纸将在这里展开。</h3>'
+        f'<p>{text}</p><span class="df-empty-note">生成 → 独立回读 → 逐项比对</span></div>',
+        unsafe_allow_html=True,
+    )
 
 
 # ---------------------------------------------------------------- 生成并验收
 with tab_gen:
     col_form, col_result = st.columns(LEFT_RIGHT, gap="large")
 
-    with col_form:
+    with col_form, st.container(border=not BEFORE_DESIGN, key="df_col_form"):
         part, spec = param_form(prefix="gen")
         with st.expander("演示：把图改坏，看能不能抓到"):
             mode = st.radio("破坏方式", ["不动它（正常出图）", "删掉一个孔", "整组孔偏移 3 mm"],
@@ -286,7 +243,7 @@ with tab_gen:
                 st.session_state.pop("run", None)
                 st.error(f"请检查参数：{e}")
 
-    with col_result:
+    with col_result, st.container(border=not BEFORE_DESIGN, key="df_col_result"):
         r = st.session_state.get("run")
         if not r:
             _placeholder("填好左侧参数后点「生成并验收」，图纸与验收结果出现在这里。")
@@ -305,8 +262,9 @@ with tab_upload:
 
     col_in, col_out = st.columns(LEFT_RIGHT, gap="large")
 
-    with col_in:
-        up = st.file_uploader("上传 DXF", type=["dxf"], accept_multiple_files=False)
+    with col_in, st.container(border=not BEFORE_DESIGN, key="df_col_in"):
+        up = st.file_uploader("上传 DXF", type=["dxf"], accept_multiple_files=False,
+                              max_upload_size=8)
         st.caption("单个 DXF 文件，最大 8 MB")
         st.divider()
         st.markdown("**尺寸验收**")
@@ -317,7 +275,7 @@ with tab_upload:
         else:
             do_audit = st.button("开始尺寸验收", type="primary", use_container_width=True)
 
-    with col_out:
+    with col_out, st.container(border=not BEFORE_DESIGN, key="df_col_out"):
         if up is None:
             _placeholder("上传 DXF 后，这里先做文件检查；填好验收依据再做尺寸验收。")
         else:
@@ -393,7 +351,7 @@ with tab_chat:
 
     col_chat, col_chat_result = st.columns(LEFT_RIGHT, gap="large")
 
-    with col_chat:
+    with col_chat, st.container(border=not BEFORE_DESIGN, key="df_col_chat"):
         with st.form("chat_form", clear_on_submit=True):
             msg = st.text_input("底板需求", placeholder="描述尺寸、孔径、孔心距边、材料和数量")
             sent = st.form_submit_button("发送", type="primary", use_container_width=True)
@@ -498,12 +456,15 @@ with tab_chat:
                         extra_lines=["需求依据：" + intake.source_digest(ss.draft)],
                     )
 
-    with col_chat_result:
+    with col_chat_result, st.container(border=not BEFORE_DESIGN, key="df_col_chat_result"):
         if ss.chat_run:
             render_result(ss.chat_run, "chat", allow_dxf=True)
         else:
             _placeholder("说完需求、确认参数后，图纸与验收结果出现在这里。")
 
+if not BEFORE_DESIGN:
+    render_gallery()
+
 st.divider()
-st.markdown(f'<div class="df-foot"><span>DrawingForge</span>'
+st.markdown(f'<div class="df-foot"><span><strong>DrawingForge.</strong> 精确，始于每个细节。</span>'
             f'<span>规则版本 {RULE_VERSION}</span></div>', unsafe_allow_html=True)

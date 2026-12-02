@@ -6,3 +6,4 @@ __pycache__/
 *.report.json
 .codex_task.md
 _*.py
+!ui/__init__.py
