@@ -209,32 +209,43 @@ def parse_plate_csv(data: bytes) -> dict[str, Cand]:
 
 # ---------------------------------------------------------------- 合并 / 追问 / 确认
 
-def merge(draft: dict[str, Cand], new: dict[str, Cand]) -> tuple[dict[str, Cand], list[str]]:
-    """把新候选并进草稿。同一字段两次来源值不同 → 标冲突，**不覆盖**。
+def merge(draft: dict[str, Cand], new: dict[str, Cand]
+          ) -> tuple[dict[str, Cand], list[str], list[tuple[str, Cand, Cand]]]:
+    """把新候选并进草稿。
 
-    特别注意：新话里同一个字段**没写单位**时，不能默默沿用上一次的值——
-    那正是"看起来对、其实没依据"的地方。这种情况一律退回 unit_missing，卡住生成，
-    等用户把单位补上。
+    两种"值不一样"必须区分，否则用户每改一次口就要被盘问一次：
 
-    返回 (草稿, 冲突字段名列表)。冲突未解决前禁止生成。
+      · **同一来源**（都是对话）：后说的就是修改，直接采用，只记一笔 revisions。
+        用户说「数量 2」→「数量 4」，那是他改主意了，不是系统发现了矛盾。
+      · **不同来源**（对话 vs CSV）：才是真冲突，标 conflict 让人选，绝不自动覆盖。
+
+    另外：新话里某个字段**没写单位**时，不能默默沿用上一次的值——
+    那正是"看起来对、其实没依据"的地方，一律退回 unit_missing 卡住生成。
+
+    返回 (草稿, 冲突字段名列表, 修改记录)。
     """
     conflicts: list[str] = []
+    revisions: list[tuple[str, Cand, Cand]] = []
     for name, cand in new.items():
         old = draft.get(name)
         if cand.value is None:
-            # 单位缺失 / 解析不出值：覆盖掉旧值，宁可卡住也不假装沿用
             draft[name] = cand
             continue
         if old is None or old.status != "ok" or old.value is None:
             draft[name] = cand
             continue
-        if cand.value != old.value:
-            merged = Cand(value=None, raw=f"{old.raw}（{old.source}） vs {cand.raw}（{cand.source}）",
-                          source="冲突", status="conflict")
-            draft[name] = merged
-            draft[name]._conflict = {"old": old, "new": cand}  # type: ignore[attr-defined]
-            conflicts.append(name)
-    return draft, conflicts
+        if cand.value == old.value:
+            continue
+        if old.source == cand.source:
+            draft[name] = cand
+            revisions.append((name, old, cand))
+            continue
+        merged = Cand(value=None, raw=f"{old.raw}（{old.source}） vs {cand.raw}（{cand.source}）",
+                      source="冲突", status="conflict")
+        draft[name] = merged
+        draft[name]._conflict = {"old": old, "new": cand}  # type: ignore[attr-defined]
+        conflicts.append(name)
+    return draft, conflicts, revisions
 
 
 def conflict_options(cand: Cand) -> list[str]:

@@ -390,9 +390,13 @@ with tab_chat:
         except intake.IntakeError as e:
             _say("system", f"🔴 没读出来：{e}")
         else:
-            draft, conf = intake.merge(ss.draft, cand)
+            draft, conf, revs = intake.merge(ss.draft, cand)
             ss.draft = draft
             ss.confirm_snap = None
+            for _f, _old, _new in revs:
+                _say("system",
+                     f"「{intake.LABEL[_f]}」按你这次说的改了：{_old.value}{_old.unit} → "
+                     f"{_new.value}{_new.unit}。同一来源后说的算修改，不当冲突。")
             _say("system", "读到 " + str(len(cand)) + " 个字段："
                  + "、".join(intake.LABEL[k] for k in cand) + "。")
             if conf:
@@ -411,9 +415,12 @@ with tab_chat:
                 except intake.IntakeError as e:
                     _say("system", f"🔴 参数表读不了：{e}")
                 else:
-                    draft, conf = intake.merge(ss.draft, cand)
+                    draft, conf, revs = intake.merge(ss.draft, cand)
                     ss.draft = draft
                     ss.confirm_snap = None
+                    for _f, _old, _new in revs:
+                        _say("system", f"「{intake.LABEL[_f]}」按表里的值改了："
+                             f"{_old.value}{_old.unit} → {_new.value}{_new.unit}")
                     _say("system", f"已读入 {up_csv.name}：" + str(len(cand)) + " 个字段。")
                     if conf:
                         _say("system", "⚠️ 和对话里的值冲突："

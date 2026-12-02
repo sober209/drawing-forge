@@ -1,4 +1,4 @@
-"""对话/参数表入口的回归测试（对应 codex 给的 7 条验收标准）。"""
+﻿"""对话/参数表入口的回归测试（对应 codex 给的 7 条验收标准）。"""
 from __future__ import annotations
 
 import sys
@@ -38,7 +38,7 @@ class IntakeTest(unittest.TestCase):
 
     def test_3_conflict_blocks_until_chosen(self):
         c = intake.parse_plate_message(FULL)
-        draft, conf = intake.merge(dict(c), intake.parse_plate_csv(
+        draft, conf, _revs = intake.merge(dict(c), intake.parse_plate_csv(
             b"length,width,thickness,hole_d,margin,material,qty,units\n200,120,8,8,15,Q235B,2,mm\n"))
         self.assertEqual(conf, ["thickness"])
         self.assertEqual(draft["thickness"].status, "conflict")
@@ -47,6 +47,14 @@ class IntakeTest(unittest.TestCase):
         self.assertEqual(len(opts), 2)
         fixed = intake.resolve_conflict(draft["thickness"], 1)
         self.assertEqual(fixed.value, 8.0)
+
+    def test_3b_same_source_is_revision_not_conflict(self):
+        c = intake.parse_plate_message(FULL)
+        d, conf, revs = intake.merge(dict(c), intake.parse_plate_message(
+            "安装底板，长20厘米、宽12厘米、厚6毫米，四角通孔直径8毫米，孔心距边15毫米，Q235B，数量4"))
+        self.assertEqual(conf, [])          # 同一来源后说的算改口，不是冲突
+        self.assertEqual([r[0] for r in revs], ["qty"])
+        self.assertEqual(d["qty"].value, 4)
 
     def test_4_cylinder_is_rejected_not_downgraded(self):
         with self.assertRaises(intake.UnsupportedError):
