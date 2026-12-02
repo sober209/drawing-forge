@@ -195,22 +195,41 @@ def build(m: Manifest, out_dxf: str | Path) -> Path:
     return out
 
 
-def _cjk_font_file() -> str | None:
-    """找一个能显示中文的字体文件。
+BUNDLED_FONT = Path(__file__).resolve().parent.parent / "assets" / "SourceHanSansCN-Regular.otf"
 
-    本机是 Windows（msyh.ttc），Streamlit Cloud 是 Linux（packages.txt 装的 Noto CJK）。
-    把 "msyh.ttc" 写死，云上就会变成一排方框——这是部署最常见的坑。
+
+def _cjk_font() -> tuple[str, str]:
+    """返回 (字体文件名, 字体族名)。
+
+    优先用仓库里自带的思源黑体（OFL 授权，可随代码分发）——
+    因为 Streamlit Cloud 的 Debian 镜像装不装得上中文字体是不确定的，
+    把字体放进仓库，部署就不再依赖系统包。
+    找不到自带字体时，退回本机系统字体。
     """
     from matplotlib import font_manager
-    for name in ("Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans CJK TC",
-                 "Source Han Sans SC", "WenQuanYi Zen Hei", "SimHei", "PingFang SC"):
+    from matplotlib.font_manager import FontProperties
+
+    if BUNDLED_FONT.exists():
+        try:
+            font_manager.fontManager.addfont(str(BUNDLED_FONT))
+            family = FontProperties(fname=str(BUNDLED_FONT)).get_name()
+            # ezdxf 有自己的字体索引，不认 matplotlib 的缓存。
+            # 把 assets 目录加进它的扫描范围，DXF 样式里的字体名才能解析到。
+            from ezdxf.fonts import fonts as ez_fonts
+            ez_fonts.font_manager.build([str(BUNDLED_FONT.parent)])
+            return BUNDLED_FONT.name, family
+        except Exception:
+            pass
+
+    for name in ("Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans CN",
+                 "WenQuanYi Zen Hei", "SimHei", "PingFang SC"):
         try:
             path = font_manager.findfont(name, fallback_to_default=False)
         except Exception:
             continue
         if path:
-            return Path(path).name
-    return None
+            return Path(path).name, name
+    return "DejaVuSans.ttf", "DejaVu Sans"
 
 
 def preview(dxf_path: str | Path, png_path: str | Path, dpi: int = 200) -> Path:
@@ -225,11 +244,9 @@ def preview(dxf_path: str | Path, png_path: str | Path, dpi: int = 200) -> Path:
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    font_file = _cjk_font_file()
+    font_file, family = _cjk_font()
     matplotlib.rcParams["font.family"] = "sans-serif"
-    matplotlib.rcParams["font.sans-serif"] = [
-        "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC",
-        "WenQuanYi Zen Hei", "DejaVu Sans"]
+    matplotlib.rcParams["font.sans-serif"] = [family, "DejaVu Sans"]
     matplotlib.rcParams["axes.unicode_minus"] = False
 
     from ezdxf.addons.drawing import RenderContext, Frontend
@@ -238,8 +255,7 @@ def preview(dxf_path: str | Path, png_path: str | Path, dpi: int = 200) -> Path:
 
     doc = ezdxf.readfile(str(dxf_path))
     if "CJK" not in doc.styles:
-        # 优先用检测到的字体文件名；拿不到就退回默认，至少不抛异常
-        doc.styles.add("CJK", font=font_file or "DejaVuSans.ttf")
+        doc.styles.add("CJK", font=font_file)
     for e in doc.modelspace():
         if e.dxftype() in ("TEXT", "MTEXT"):
             e.dxf.style = "CJK"
