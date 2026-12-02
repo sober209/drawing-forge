@@ -195,20 +195,42 @@ def build(m: Manifest, out_dxf: str | Path) -> Path:
     return out
 
 
+def _cjk_font_file() -> str | None:
+    """找一个能显示中文的字体文件。
+
+    本机是 Windows（msyh.ttc），Streamlit Cloud 是 Linux（packages.txt 装的 Noto CJK）。
+    把 "msyh.ttc" 写死，云上就会变成一排方框——这是部署最常见的坑。
+    """
+    from matplotlib import font_manager
+    for name in ("Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans CJK TC",
+                 "Source Han Sans SC", "WenQuanYi Zen Hei", "SimHei", "PingFang SC"):
+        try:
+            path = font_manager.findfont(name, fallback_to_default=False)
+        except Exception:
+            continue
+        if path:
+            return Path(path).name
+    return None
+
+
 def preview(dxf_path: str | Path, png_path: str | Path, dpi: int = 200) -> Path:
     """渲染 PNG 预览。用 matplotlib 后端，不需要装 AutoCAD。
 
     两个必须的修正：
       1. color_policy=BLACK —— DXF 里颜色 7 是"随背景"，matplotlib 会画成白线，
-         在白底上等于消失。图纸预览就该是黑白线稿。
+         在白底上等于消失。图纸预览就该是黑白的。
       2. 中文字体 —— ezdxf 默认字体没有汉字，标题栏会变成方框。
     """
     import matplotlib
     matplotlib.use("Agg")
-    matplotlib.rcParams["font.family"] = "sans-serif"
-    matplotlib.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "Noto Sans CJK SC"]
-    matplotlib.rcParams["axes.unicode_minus"] = False
     import matplotlib.pyplot as plt
+
+    font_file = _cjk_font_file()
+    matplotlib.rcParams["font.family"] = "sans-serif"
+    matplotlib.rcParams["font.sans-serif"] = [
+        "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC",
+        "WenQuanYi Zen Hei", "DejaVu Sans"]
+    matplotlib.rcParams["axes.unicode_minus"] = False
 
     from ezdxf.addons.drawing import RenderContext, Frontend
     from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
@@ -216,10 +238,12 @@ def preview(dxf_path: str | Path, png_path: str | Path, dpi: int = 200) -> Path:
 
     doc = ezdxf.readfile(str(dxf_path))
     if "CJK" not in doc.styles:
-        doc.styles.add("CJK", font="msyh.ttc")
+        # 优先用检测到的字体文件名；拿不到就退回默认，至少不抛异常
+        doc.styles.add("CJK", font=font_file or "DejaVuSans.ttf")
     for e in doc.modelspace():
         if e.dxftype() in ("TEXT", "MTEXT"):
             e.dxf.style = "CJK"
+
 
     fig = plt.figure(figsize=(12, 12))
     ax = fig.add_axes([0, 0, 1, 1])
