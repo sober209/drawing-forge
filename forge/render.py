@@ -1,0 +1,216 @@
+"""把 manifest 画成 DXF。
+
+这一层是**确定性代码**：同样的 manifest 一定得到同样的图。大模型不参与。
+尺寸标注手写（不用 DIMENSION / dimstyle），这样任何 CAD 和任何渲染器都能正确显示。
+"""
+from __future__ import annotations
+
+import math
+from datetime import date
+from pathlib import Path
+
+import ezdxf
+from ezdxf.enums import TextEntityAlignment
+
+from .schema import Manifest
+
+LAYERS = {
+    "OUTLINE": 7,   # 轮廓
+    "HOLE": 1,      # 孔
+    "CENTER": 4,    # 中心线
+    "DIM": 3,       # 尺寸
+    "TEXT": 7,      # 文字
+    "TITLE": 8,     # 图框与标题栏
+}
+
+TICK = 2.0          # 尺寸线端部短划长度
+
+
+def _new_doc():
+    doc = ezdxf.new("R2018", setup=True)
+    doc.header["$INSUNITS"] = 4      # 毫米
+    doc.header["$MEASUREMENT"] = 1   # 公制
+    for name, color in LAYERS.items():
+        if name not in doc.layers:
+            doc.layers.add(name, color=color)
+    return doc, doc.modelspace()
+
+
+def _text(msp, s, x, y, h=3.5, layer="TEXT", align=TextEntityAlignment.LEFT):
+    t = msp.add_text(s, height=h, dxfattribs={"layer": layer})
+    t.set_placement((x, y), align=align)
+    return t
+
+
+def _center_marks(msp, x, y, r, pad=3.0):
+    msp.add_line((x - r - pad, y), (x + r + pad, y), dxfattribs={"layer": "CENTER"})
+    msp.add_line((x, y - r - pad), (x, y + r + pad), dxfattribs={"layer": "CENTER"})
+
+
+def _dim(msp, p1, p2, base, angle=0):
+    """手写线性尺寸：延伸线 + 尺寸线 + 端划 + 数字。"""
+    (x1, y1), (x2, y2) = p1, p2
+    bx, by = base
+
+    if angle == 0:                                  # 水平
+        msp.add_line((x1, y1), (x1, by), dxfattribs={"layer": "DIM"})
+        msp.add_line((x2, y2), (x2, by), dxfattribs={"layer": "DIM"})
+        msp.add_line((x1, by), (x2, by), dxfattribs={"layer": "DIM"})
+        msp.add_line((x1, by - TICK), (x1, by + TICK), dxfattribs={"layer": "DIM"})
+        msp.add_line((x2, by - TICK), (x2, by + TICK), dxfattribs={"layer": "DIM"})
+        val = abs(x2 - x1)
+        _text(msp, f"{val:g}", (x1 + x2) / 2, by + 1.2, h=4.0, layer="DIM",
+              align=TextEntityAlignment.MIDDLE_CENTER)
+    else:                                           # 竖直
+        msp.add_line((x1, y1), (bx, y1), dxfattribs={"layer": "DIM"})
+        msp.add_line((x2, y2), (bx, y2), dxfattribs={"layer": "DIM"})
+        msp.add_line((bx, y1), (bx, y2), dxfattribs={"layer": "DIM"})
+        msp.add_line((bx - TICK, y1), (bx + TICK, y1), dxfattribs={"layer": "DIM"})
+        msp.add_line((bx - TICK, y2), (bx + TICK, y2), dxfattribs={"layer": "DIM"})
+        val = abs(y2 - y1)
+        _text(msp, f"{val:g}", bx - 2, (y1 + y2) / 2, h=4.0, layer="DIM",
+              align=TextEntityAlignment.MIDDLE_RIGHT)
+    return val
+
+
+def _title_block(msp, m: Manifest, x0: float, y0: float):
+    """标题栏 76 × 44：上面 4 行信息，最下一行日期 + 图号。"""
+    w, row, foot = 76.0, 9.0, 8.0
+    h = row * 4 + foot
+    msp.add_lwpolyline([(x0, y0), (x0 + w, y0), (x0 + w, y0 + h), (x0, y0 + h)],
+                       close=True, dxfattribs={"layer": "TITLE"})
+    for i in range(1, 5):
+        y = y0 + foot + row * i
+        msp.add_line((x0, y), (x0 + w, y), dxfattribs={"layer": "TITLE"})
+    msp.add_line((x0 + 26, y0), (x0 + 26, y0 + h), dxfattribs={"layer": "TITLE"})
+
+    rows = [("零件名称", m.name), ("材料", m.material),
+            ("数量", str(m.qty)), ("比例", "1:1")]
+    for i, (k, v) in enumerate(rows):
+        cy = y0 + foot + row * (3 - i) + row / 2 - 1.4
+        _text(msp, k, x0 + 2, cy, h=3.0, layer="TITLE")
+        _text(msp, v, x0 + 28, cy, h=3.0)
+
+    _text(msp, f"日期 {date.today():%Y-%m-%d}", x0 + 1.5, y0 + 2.6, h=2.2, layer="TITLE")
+    _text(msp, f"图号 DF-{m.part.upper()}-001", x0 + 27, y0 + 2.6, h=2.2, layer="TITLE")
+    return x0, y0, w, h
+
+
+def render_plate(msp, m: Manifest):
+    L, W = m.length, m.width
+    msp.add_lwpolyline(
+        [(-L / 2, -W / 2), (L / 2, -W / 2), (L / 2, W / 2), (-L / 2, W / 2)],
+        close=True, dxfattribs={"layer": "OUTLINE"},
+    )
+    for h in m.holes:
+        msp.add_circle((h.x, h.y), h.r(), dxfattribs={"layer": "HOLE"})
+        _center_marks(msp, h.x, h.y, h.r())
+
+    _dim(msp, (-L / 2, -W / 2), (L / 2, -W / 2), (0, -W / 2 - 18))
+    _dim(msp, (L / 2, -W / 2), (L / 2, W / 2), (L / 2 + 18, 0), angle=90)
+    _text(msp, f"板厚 {m.thickness:g}", -L / 2, W / 2 + 10, h=4.5)
+    _text(msp, f"{len(m.holes)} × Ø{_hole_d(m):g}", -L / 2, W / 2 + 19, h=4.5)
+    return
+
+
+def render_flange(msp, m: Manifest):
+    cx = cy = 0.0
+    msp.add_circle((cx, cy), m.od / 2, dxfattribs={"layer": "OUTLINE"})
+    msp.add_circle((cx, cy), m.id / 2, dxfattribs={"layer": "OUTLINE"})
+    _center_marks(msp, cx, cy, m.od / 2, pad=6)
+
+    if m.hole_n and m.hole_d:
+        for i in range(m.hole_n):
+            a = 2 * math.pi * i / m.hole_n + math.pi / 2
+            x, y = cx + m.pcd / 2 * math.cos(a), cy + m.pcd / 2 * math.sin(a)
+            msp.add_circle((x, y), m.hole_d / 2, dxfattribs={"layer": "HOLE"})
+            _center_marks(msp, x, y, m.hole_d / 2, pad=2.5)
+        c = msp.add_circle((cx, cy), m.pcd / 2, dxfattribs={"layer": "CENTER"})
+        c.dxf.linetype = "DASHED"
+
+    _dim(msp, (-m.od / 2, -m.od / 2), (m.od / 2, -m.od / 2), (0, -m.od / 2 - 22))
+    _text(msp, f"Ø{m.od:g}", m.od / 2 + 8, 0, h=6)
+    _text(msp, f"内孔 Ø{m.id:g}", m.od / 2 + 8, -9, h=4.5)
+    if m.hole_n:
+        _text(msp, f"{m.hole_n} × Ø{m.hole_d:g}  PCD {m.pcd:g}", m.od / 2 + 8, -18, h=4.5)
+    _text(msp, f"厚度 {m.thickness:g} mm", m.od / 2 + 8, -27, h=4.5)
+
+
+def render_bracket(msp, m: Manifest):
+    L, W = m.length, m.width
+    t = max(m.thickness, L * 0.15)
+    pts = [(-L / 2, -W / 2), (L / 2, -W / 2), (L / 2, -W / 2 + t),
+           (-L / 2 + t, -W / 2 + t), (-L / 2 + t, W / 2), (-L / 2, W / 2)]
+    msp.add_lwpolyline(pts, close=True, dxfattribs={"layer": "OUTLINE"})
+    for h in m.holes:
+        msp.add_circle((h.x, h.y), h.r(), dxfattribs={"layer": "HOLE"})
+        _center_marks(msp, h.x, h.y, h.r())
+    _dim(msp, (-L / 2, -W / 2), (L / 2, -W / 2), (0, -W / 2 - 18))
+    _dim(msp, (L / 2, -W / 2), (L / 2, W / 2), (L / 2 + 18, 0), angle=90)
+    _text(msp, f"料厚 {m.thickness:g}", -L / 2, W / 2 + 10, h=4.5)
+    _text(msp, f"{len(m.holes)} × Ø{_hole_d(m):g}", -L / 2, W / 2 + 19, h=4.5)
+
+
+def _hole_d(m: Manifest) -> float:
+    return m.holes[0].d if m.holes else 0.0
+
+
+def build(m: Manifest, out_dxf: str | Path) -> Path:
+    doc, msp = _new_doc()
+    if m.part == "plate":
+        render_plate(msp, m)
+    elif m.part == "flange":
+        render_flange(msp, m)
+    else:
+        render_bracket(msp, m)
+
+    # 先量出零件占多大，再把标题栏放到它下面，避免压图
+    from ezdxf import bbox as ezbbox
+    box = ezbbox.extents(msp)
+    x0 = box.extmin.x
+    y0 = box.extmin.y - 52
+    _title_block(msp, m, x0, y0)
+
+    out = Path(out_dxf)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    doc.saveas(out)
+    return out
+
+
+def preview(dxf_path: str | Path, png_path: str | Path, dpi: int = 200) -> Path:
+    """渲染 PNG 预览。用 matplotlib 后端，不需要装 AutoCAD。
+
+    两个必须的修正：
+      1. color_policy=BLACK —— DXF 里颜色 7 是"随背景"，matplotlib 会画成白线，
+         在白底上等于消失。图纸预览就该是黑白线稿。
+      2. 中文字体 —— ezdxf 默认字体没有汉字，标题栏会变成方框。
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    matplotlib.rcParams["font.family"] = "sans-serif"
+    matplotlib.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "Noto Sans CJK SC"]
+    matplotlib.rcParams["axes.unicode_minus"] = False
+    import matplotlib.pyplot as plt
+
+    from ezdxf.addons.drawing import RenderContext, Frontend
+    from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
+    from ezdxf.addons.drawing.config import Configuration, ColorPolicy, BackgroundPolicy
+
+    doc = ezdxf.readfile(str(dxf_path))
+    if "CJK" not in doc.styles:
+        doc.styles.add("CJK", font="msyh.ttc")
+    for e in doc.modelspace():
+        if e.dxftype() in ("TEXT", "MTEXT"):
+            e.dxf.style = "CJK"
+
+    fig = plt.figure(figsize=(12, 12))
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_axis_off()
+    ctx = RenderContext(doc)
+    out = MatplotlibBackend(ax)
+    config = Configuration(color_policy=ColorPolicy.BLACK,
+                           background_policy=BackgroundPolicy.WHITE)
+    Frontend(ctx, out, config=config).draw_layout(doc.modelspace(), finalize=True)
+    fig.savefig(str(png_path), dpi=dpi, facecolor="white")
+    plt.close(fig)
+    return Path(png_path)

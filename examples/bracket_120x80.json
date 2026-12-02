@@ -1,0 +1,4 @@
+{"part":"bracket","name":"L 型支架","material":"304","qty":4,"thickness":5,
+ "length":120,"width":80,
+ "holes":[{"d":9,"x":40,"y":20},{"d":9,"x":40,"y":-20},{"d":9,"x":-30,"y":20}],
+ "note":"三孔支架"}
