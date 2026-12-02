@@ -1,0 +1,309 @@
+"""对话 / 文件 → 待确认参数（需求入口层）
+
+设计原则（codex 评审后定稿）：
+  1. 这一层**不建模、不猜**。它只做三件事：从话里抠出候选值 → 标来源 → 报缺什么。
+  2. 每个值都带 `source`（谁说的）和 `status`（可用了 / 单位缺失 / 冲突），
+     缺失绝不套用表单默认值——那正是"看起来对但其实没依据"的源头。
+  3. 支持范围写死：当前只认**四角等径通孔的安装底板**。
+     圆柱、齿轮、盲孔、沉孔这类不支持的，直接说"不支持"，不偷偷降级成别的零件。
+  4. 只做确定性解析（正则 + 单位换算），不做"任意自然语言理解"的承诺。
+     演示时说什么就得是什么，不能靠模型心情。
+"""
+from __future__ import annotations
+
+import csv
+import io
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+# ---------------------------------------------------------------- 契约
+
+FIELDS = ["length", "width", "thickness", "hole_d", "margin", "material", "qty"]
+
+LABEL = {
+    "length": "长",
+    "width": "宽",
+    "thickness": "板厚",
+    "hole_d": "四角通孔直径",
+    "margin": "孔心距边",
+    "material": "材料",
+    "qty": "数量",
+}
+
+UNIT_HINT = {
+    "length": "例：200 或 20 厘米",
+    "width": "例：120 或 12 厘米",
+    "thickness": "例：6 毫米",
+    "hole_d": "例：Ø8",
+    "margin": "例：15 毫米",
+    "material": "例：Q235B",
+    "qty": "例：2",
+}
+
+# 只认底板；出现这些词就明确拒绝，避免"硬塞成法兰"
+UNSUPPORTED = (
+    "圆柱", "轴", "套筒", "齿轮", "蜗轮", "涡轮", "弯头", "三通",
+    "盲孔", "沉孔", "沉头", "螺纹孔", "内螺纹", "倒角孔", "锥孔",
+    "装配", "总成", "焊接件", "钣金折弯",
+)
+
+PLATE_HINT = ("底板", "板", "plate", "安装板", "平板")
+
+
+class IntakeError(Exception):
+    """解析失败（格式/单位/不支持）。"""
+
+
+class UnsupportedError(IntakeError):
+    """零件类型不在当前支持范围。"""
+
+
+@dataclass
+class Cand:
+    value: Any = None
+    unit: str = ""          # 归一化后的单位，长度类固定 mm
+    raw: str = ""           # 原话片段，用于"依据"展示
+    source: str = ""        # 对话 / CSV
+    status: str = "ok"      # ok | unit_missing | conflict
+
+    def as_dict(self) -> dict:
+        return {"value": self.value, "unit": self.unit, "raw": self.raw,
+                "source": self.source, "status": self.status}
+
+
+# ---------------------------------------------------------------- 数字与单位
+
+_UNIT = r"(毫米|mm|厘米|cm|米|m(?!m))"
+_NUM = r"(\d+(?:\.\d+)?)"
+
+_TO_MM = {"毫米": 1.0, "mm": 1.0, "": 1.0,
+          "厘米": 10.0, "cm": 10.0,
+          "米": 1000.0, "m": 1000.0}
+
+
+def to_mm(value: float, unit: str) -> float:
+    if unit not in _TO_MM:
+        raise IntakeError(f"不认识的单位：{unit}")
+    return round(value * _TO_MM[unit], 3)
+
+
+def _grab(text: str, pattern: str) -> tuple[float, str, str] | None:
+    """返回 (数值, 单位, 原话片段)。单位可能为空串——那就要追问。"""
+    m = re.search(pattern, text, re.IGNORECASE)
+    if not m:
+        return None
+    num = float(m.group(1))
+    unit = (m.group(2) or "").lower() if m.lastindex and m.lastindex >= 2 else ""
+    unit = {"mm": "mm", "cm": "cm", "m": "m"}.get(unit, unit)
+    return num, unit, m.group(0)
+
+
+def _len_field(text: str, pattern: str, source: str) -> Cand | None:
+    hit = _grab(text, pattern)
+    if not hit:
+        return None
+    num, unit, raw = hit
+    if not unit:
+        return Cand(value=None, unit="", raw=raw, source=source, status="unit_missing")
+    return Cand(value=to_mm(num, unit), unit="mm", raw=raw, source=source, status="ok")
+
+
+# ---------------------------------------------------------------- 对话解析
+
+_PAT = {
+    "length": r"(?:长度|长)\s*[:：]?\s*" + _NUM + r"\s*" + _UNIT + r"?",
+    "width": r"(?:宽度|宽)\s*[:：]?\s*" + _NUM + r"\s*" + _UNIT + r"?",
+    "thickness": r"(?:板厚|厚度|厚)\s*[:：]?\s*" + _NUM + r"\s*" + _UNIT + r"?",
+    "margin": r"(?:孔心距边|孔中心距边|距边|边距)\s*[:：]?\s*" + _NUM + r"\s*" + _UNIT + r"?",
+    "hole_d": r"(?:四角通孔直径|通孔直径|孔直径|孔径|Ø|ø|Φ|φ)\s*[:：]?\s*" + _NUM + r"\s*" + _UNIT + r"?",
+}
+
+_MATERIAL = r"(Q\d{3}[A-Z]?|45#?|40Cr|20CrMnTi|304|316L?|6061|7075|ABS|PC|POM|尼龙|铝合金|不锈钢|碳钢)"
+_QTY = r"(?:数量|共)\s*[:：]?\s*" + _NUM + r"\s*(?:件|个|pcs)?"
+
+
+def parse_plate_message(text: str) -> dict[str, Cand]:
+    """从一句话里抠出底板参数。不支持的零件直接抛 UnsupportedError。"""
+    t = (text or "").strip()
+    if not t:
+        raise IntakeError("没有内容。")
+    for bad in UNSUPPORTED:
+        if bad in t:
+            raise UnsupportedError(
+                f"「{bad}」不在当前支持范围。这一版只做**四角等径通孔的安装底板**；"
+                "圆柱、盲孔、沉孔、装配体、钣金折弯都还没有可靠的出图与验收规则，"
+                "硬套成底板只会给你一张看起来对、其实不对的图。"
+            )
+
+    out: dict[str, Cand] = {}
+    for name, pat in _PAT.items():
+        c = _len_field(t, pat, "对话")
+        if c:
+            out[name] = c
+
+    m = re.search(_MATERIAL, t, re.IGNORECASE)
+    if m:
+        out["material"] = Cand(value=m.group(1).upper() if m.group(1).lower().startswith("q")
+                               else m.group(1), raw=m.group(0), source="对话")
+
+    q = _grab(t, _QTY)
+    if q:
+        out["qty"] = Cand(value=int(round(q[0])), raw=q[2], source="对话")
+    return out
+
+
+# ---------------------------------------------------------------- CSV 解析
+
+CSV_COLS = ["length", "width", "thickness", "hole_d", "margin", "material", "qty", "units"]
+
+
+def parse_plate_csv(data: bytes) -> dict[str, Cand]:
+    """单行参数表。列名固定，不做模糊映射——列名不对就报错，别猜。"""
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            text = data.decode("gb18030")
+        except UnicodeDecodeError as e:
+            raise IntakeError("CSV 编码不认（试过 utf-8 与 gb18030）。") from e
+
+    rows = [r for r in csv.DictReader(io.StringIO(text)) if any((v or "").strip() for v in r.values())]
+    if not rows:
+        raise IntakeError("CSV 里没有数据行。")
+    if len(rows) > 1:
+        raise IntakeError(f"CSV 有 {len(rows)} 行。这一版一次只处理 1 行，避免「到底按哪行算」说不清。")
+
+    row = {k.strip().lower(): (v or "").strip() for k, v in rows[0].items() if k}
+    unknown = [k for k in row if k not in CSV_COLS]
+    if unknown:
+        raise IntakeError(f"CSV 有未知列：{', '.join(unknown)}。只认 {', '.join(CSV_COLS)}。")
+
+    units = (row.get("units") or "mm").lower()
+    if units not in ("mm", "cm"):
+        raise IntakeError(f"CSV 的 units 只能是 mm 或 cm，收到 {units!r}。")
+
+    out: dict[str, Cand] = {}
+    for name in ("length", "width", "thickness", "hole_d", "margin"):
+        raw = row.get(name, "")
+        if not raw:
+            continue
+        try:
+            val = float(raw)
+        except ValueError as e:
+            raise IntakeError(f"CSV 的 {name} 不是数字：{raw!r}") from e
+        out[name] = Cand(value=to_mm(val, units), unit="mm", raw=f"{raw} {units}",
+                         source="CSV", status="ok")
+
+    if row.get("material"):
+        out["material"] = Cand(value=row["material"], raw=row["material"], source="CSV")
+    if row.get("qty"):
+        try:
+            out["qty"] = Cand(value=int(float(row["qty"])), raw=row["qty"], source="CSV")
+        except ValueError as e:
+            raise IntakeError(f"CSV 的 qty 不是整数：{row['qty']!r}") from e
+    if not out:
+        raise IntakeError("CSV 里没有可用的参数列。")
+    return out
+
+
+# ---------------------------------------------------------------- 合并 / 追问 / 确认
+
+def merge(draft: dict[str, Cand], new: dict[str, Cand]) -> tuple[dict[str, Cand], list[str]]:
+    """把新候选并进草稿。同一字段两次来源值不同 → 标冲突，**不覆盖**。
+
+    返回 (草稿, 冲突字段名列表)。冲突未解决前禁止生成。
+    """
+    conflicts: list[str] = []
+    for name, cand in new.items():
+        old = draft.get(name)
+        if old is None or old.status != "ok" or old.value is None:
+            draft[name] = cand
+            continue
+        if cand.value is None:
+            continue
+        if cand.value != old.value:
+            merged = Cand(value=None, raw=f"{old.raw}（{old.source}） vs {cand.raw}（{cand.source}）",
+                          source="冲突", status="conflict")
+            merged_conflict = {"old": old, "new": cand}
+            draft[name] = merged
+            draft[name]._conflict = merged_conflict  # type: ignore[attr-defined]
+            conflicts.append(name)
+    return draft, conflicts
+
+
+def conflict_options(cand: Cand) -> list[str]:
+    c = getattr(cand, "_conflict", None)
+    if not c:
+        return []
+    return [f"{c['old'].raw}（{c['old'].source}）",
+            f"{c['new'].raw}（{c['new'].source}）"]
+
+
+def resolve_conflict(cand: Cand, option_index: int) -> Cand:
+    c = getattr(cand, "_conflict", None)
+    if not c:
+        return cand
+    pick = c["old"] if option_index == 0 else c["new"]
+    return Cand(value=pick.value, unit=pick.unit, raw=f"{pick.raw}（{pick.source}，人工选定）",
+                source=pick.source, status="ok")
+
+
+def missing(draft: dict[str, Cand]) -> list[str]:
+    return [f for f in FIELDS if f not in draft or draft[f].status != "ok" or draft[f].value is None]
+
+
+def question(field_name: str) -> str:
+    """按固定顺序追问，一次只问一句——像饼CAD 那样问关键缺项。"""
+    label = LABEL[field_name]
+    hint = UNIT_HINT[field_name]
+    if field_name in ("material", "qty"):
+        return f"{label}是什么？（{hint}）"
+    return f"{label}是多少？没有单位我会再问一次（{hint}）"
+
+
+def confirm_rows(draft: dict[str, Cand]) -> list[dict]:
+    rows = []
+    for f in FIELDS:
+        c = draft.get(f)
+        if c is None:
+            rows.append({"参数": LABEL[f], "值": "—", "单位": "", "依据": "未提供", "状态": "缺失"})
+        elif c.status == "unit_missing":
+            rows.append({"参数": LABEL[f], "值": c.raw, "单位": "", "依据": c.source, "状态": "缺单位"})
+        elif c.status == "conflict":
+            rows.append({"参数": LABEL[f], "值": "两个来源不一致", "单位": "",
+                         "依据": c.raw, "状态": "冲突"})
+        else:
+            rows.append({"参数": LABEL[f], "值": c.value, "单位": c.unit or "",
+                         "依据": c.raw, "状态": "已确认"})
+    return rows
+
+
+def to_spec(draft: dict[str, Cand]) -> dict:
+    """只有全部一致时才吐 spec。"""
+    miss = missing(draft)
+    if miss:
+        raise IntakeError("还缺：" + "、".join(LABEL[m] for m in miss))
+    spec = {
+        "part": "plate",
+        "name": "安装底板",
+        "material": str(draft["material"].value),
+        "qty": int(draft["qty"].value),
+        "units": "mm",
+        "length": float(draft["length"].value),
+        "width": float(draft["width"].value),
+        "thickness": float(draft["thickness"].value),
+        "hole_d": float(draft["hole_d"].value),
+        "margin": float(draft["margin"].value),
+    }
+    return spec
+
+
+def source_digest(draft: dict[str, Cand]) -> str:
+    """写进验收报告的"需求依据"：每个参数谁给的。"""
+    parts = []
+    for f in FIELDS:
+        c = draft.get(f)
+        if c and c.status == "ok":
+            parts.append(f"{LABEL[f]}={c.value}{c.unit or ''}（{c.raw}，{c.source}）")
+    return "；".join(parts)

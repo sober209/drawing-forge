@@ -22,7 +22,8 @@ def sha256(data: bytes) -> str:
 
 
 def build_report(*, filename: str, dxf_bytes: bytes, name: str, material: str,
-                 qty: int, part: str, checks, summary_, extra_lines=None) -> str:
+                 qty: int, part: str, checks, summary_, extra_lines=None,
+                 general_checks=None) -> str:
     s = summary_
     when = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     verdict = "不可交付（存在硬性错误）" if s["硬性错误"] else "可交付（已覆盖检查项全部通过）"
@@ -48,6 +49,16 @@ def build_report(*, filename: str, dxf_bytes: bytes, name: str, material: str,
         for ln in extra_lines:
             lines.append(f"- {ln}")
         lines.append("")
+    if general_checks:
+        lines.append("## 通用体检（不依赖零件类型）")
+        lines.append("")
+        lines.append("| 检查项 | 要求 | 实测 | 结果 |")
+        lines.append("|---|---|---|---|")
+        for g in general_checks:
+            lines.append(f"| {g.name} | {g.expected} | {g.actual} | "
+                         f"{'通过' if g.ok else '提示'} |")
+        lines.append("")
+
     lines.append("## 逐项检查")
     lines.append("")
     lines.append("| 检查项 | 要求 | 实测 | 级别 | 结果 |")
