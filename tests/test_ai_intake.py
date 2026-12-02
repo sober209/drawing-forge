@@ -1,4 +1,4 @@
-"""不访问外部服务，验证模型输出的来源、单位、错误处理与两家 HTTP 契约。"""
+"""不访问外部服务，验证模型输出的来源、单位、错误处理与 DeepSeek HTTP 契约。"""
 import io
 import json
 import unittest
@@ -23,18 +23,20 @@ class AIIntakeTests(unittest.TestCase):
     def setUp(self):
         self.config = ai.Config("deepseek", "unit-test-key", "deepseek-flash")
 
-    def test_configs_are_server_only_and_do_not_reuse_unrelated_credentials(self):
-        configs = ai.load_configs({"ai": {"deepseek": {"api_key": "saved"}}},
-                                  {"OPENAI_API_KEY": "unrelated", "OPENAI_MODEL": "unrelated"})
+    def test_configs_are_server_only_and_ignore_removed_provider(self):
+        configs = ai.load_configs({"ai": {"deepseek": {"api_key": "saved"},
+                                         "openai": {"api_key": "unused", "model": "unused"}}},
+                                  {"OPENAI_API_KEY": "unrelated", "DRAWINGFORGE_OPENAI_API_KEY": "unused"})
+        self.assertEqual(set(configs), {"deepseek"})
         self.assertTrue(configs["deepseek"].ready)
-        self.assertFalse(configs["openai"].ready)
-        self.assertEqual(configs["openai"].api_key, "")
+        self.assertFalse(ai.load_configs({}, {"OPENAI_API_KEY": "unrelated"})["deepseek"].ready)
 
     def test_explicit_environment_and_secrets_configs(self):
-        configs = ai.load_configs({"ai": {"openai": {"api_key": "saved", "model": "test-response-model"}}},
-                                  {"DRAWINGFORGE_OPENAI_API_KEY": "override"})
-        self.assertTrue(configs["openai"].ready)
-        self.assertEqual(configs["openai"].api_key, "override")
+        configs = ai.load_configs({"ai": {"deepseek": {"api_key": "saved", "model": "saved-model"}}},
+                                  {"DRAWINGFORGE_DEEPSEEK_API_KEY": "override", "DRAWINGFORGE_DEEPSEEK_MODEL": "override-model"})
+        self.assertTrue(configs["deepseek"].ready)
+        self.assertEqual(configs["deepseek"].api_key, "override")
+        self.assertEqual(configs["deepseek"].model, "override-model")
 
     def test_complete_candidates_create_valid_plate_spec(self):
         data = payload(item(), item("width", 120, "mm", "宽度120毫米"),
@@ -48,41 +50,11 @@ class AIIntakeTests(unittest.TestCase):
         self.assertIn("DeepSeek", candidates["length"].extractor)
         self.assertEqual(intake.to_spec(candidates)["holes"][0], {"x": -85, "y": -45, "d": 8})
 
-    def test_openai_base_url_config_and_environment_precedence(self):
-        secrets = {"ai": {"openai": {"api_key": "saved", "model": "test-model", "base_url": "https://saved.example/v1"}}}
-        self.assertEqual(ai.load_configs(secrets, {})["openai"].base_url, "https://saved.example/v1")
-        configs = ai.load_configs(secrets, {"DRAWINGFORGE_OPENAI_BASE_URL": "https://override.example/api/v1",
-                                           "OPENAI_BASE_URL": "https://unrelated.example/v1"})
-        self.assertEqual(configs["openai"].base_url, "https://override.example/api/v1")
-        self.assertEqual(ai.load_configs({}, {"OPENAI_BASE_URL": "https://unrelated.example/v1"})["openai"].base_url, "")
-        self.assertEqual(ai._endpoint(configs["deepseek"]), ai.ENDPOINTS["deepseek"])
-
-    def test_openai_custom_base_url_routes_responses_request(self):
-        content = json.dumps(payload(item()), ensure_ascii=False)
-        data = {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": content}]}]}
-        for base, endpoint in [("", ai.ENDPOINTS["openai"]), ("  ", ai.ENDPOINTS["openai"]),
-                               (" https://gateway.example/api/v1/// ", "https://gateway.example/api/v1/responses"),
-                               ("http://localhost:8000/v1", "http://localhost:8000/v1/responses")]:
-            with self.subTest(base=base), patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(data).encode())) as request:
-                result = ai.parse_message(TEXT, ai.Config("openai", "unit-test-key", "test-model", base_url=base))
-                sent = request.call_args.args[0]
-                self.assertEqual(sent.full_url, endpoint)
-                self.assertEqual(sent.get_header("Authorization"), "Bearer unit-test-key")
-                self.assertEqual(json.loads(sent.data)["input"], TEXT)
-                self.assertIs(json.loads(sent.data)["store"], False)
-                self.assertEqual(result.candidates["length"].value, 200)
-                request.assert_called_once()
-
-    def test_invalid_openai_base_urls_fail_before_network_request(self):
-        for base in ("gateway.example/v1", "ftp://gateway.example/v1", "https:///v1", "https://user:secret@gateway.example/v1",
-                     "https://gateway.example/v1?key=secret", "https://gateway.example/v1#fragment",
-                     "https://gateway.example:bad/v1", "https://gate way.example/v1", "https://gateway.example/\n/v1", 42, None):
-            with self.subTest(base=base), patch("urllib.request.urlopen") as request:
-                with self.assertRaises(ai.AIError) as caught:
-                    ai.parse_message(TEXT, ai.Config("openai", "unit-test-key", "test-model", base_url=base))
-                self.assertNotIn("secret", str(caught.exception))
-                self.assertNotIn("unit-test-key", str(caught.exception))
-                request.assert_not_called()
+    def test_removed_provider_cannot_send_requests(self):
+        with patch("urllib.request.urlopen") as request:
+            with self.assertRaisesRegex(ai.AIError, "当前仅支持 DeepSeek"):
+                ai.parse_message(TEXT, ai.Config("openai", "unused", "unused"))
+            request.assert_not_called()
 
     def test_fabricated_evidence_and_values_are_rejected(self):
         for data in (payload(item(evidence="长度20厘米")), payload(item(value=200)),
@@ -121,38 +93,32 @@ class AIIntakeTests(unittest.TestCase):
     def test_unconfigured_and_unsupported_inputs_do_not_call_api(self):
         with patch("urllib.request.urlopen") as request:
             with self.assertRaises(ai.AIError):
-                ai.parse_message(TEXT, ai.Config("openai"))
+                ai.parse_message(TEXT, ai.Config("deepseek"))
             for text in ("带沉孔的安装底板", "法兰，外径160毫米", "板长100毫米，表面处理发黑", "底板，六个通孔", "底板孔数6"):
                 with self.assertRaises(intake.UnsupportedError):
                     ai.parse_message(text, self.config)
             request.assert_not_called()
 
-    def test_deepseek_and_openai_request_contracts(self):
-        for provider in ("deepseek", "openai"):
-            with self.subTest(provider=provider):
-                content = json.dumps(payload(item()), ensure_ascii=False)
-                data = ({"choices": [{"finish_reason": "stop", "message": {"content": content}}],
-                         "usage": {"total_tokens": 12}} if provider == "deepseek" else
-                        {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": content}]}],
-                         "usage": {"total_tokens": 12}})
-                with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(data).encode())) as request:
-                    result = ai.parse_message(TEXT, ai.Config(provider, "unit-test-key", "test-model"))
-                self.assertEqual(result.candidates["length"].value, 200)
-                self.assertEqual(result.usage, {"total_tokens": 12})
-                self.assertEqual(result.cost["status"], "unavailable")
-                request.assert_called_once()
-                sent = request.call_args.args[0]
-                self.assertEqual(sent.full_url, ai.ENDPOINTS[provider])
-                self.assertEqual(sent.get_header("Authorization"), "Bearer unit-test-key")
-                body = json.loads(sent.data)
-                if provider == "openai":
-                    self.assertIs(body["store"], False)
-                    self.assertEqual(body["input"], TEXT)
-                else:
-                    self.assertEqual(body["messages"][1]["content"], TEXT)
-                    self.assertEqual(body["thinking"], {"type": "disabled"})
+    def test_deepseek_request_contract(self):
+        content = json.dumps(payload(item()), ensure_ascii=False)
+        data = {"choices": [{"finish_reason": "stop", "message": {"content": content}}],
+                "usage": {"total_tokens": 12}}
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(data).encode())) as request:
+            result = ai.parse_message(TEXT, self.config)
+        self.assertEqual(result.candidates["length"].value, 200)
+        self.assertEqual(result.usage, {"total_tokens": 12})
+        self.assertEqual(result.cost["status"], "unavailable")
+        request.assert_called_once()
+        sent = request.call_args.args[0]
+        self.assertEqual(sent.full_url, ai.ENDPOINTS["deepseek"])
+        self.assertEqual(sent.get_header("Authorization"), "Bearer unit-test-key")
+        body = json.loads(sent.data)
+        self.assertEqual(body["model"], "deepseek-flash")
+        self.assertEqual(body["messages"][1]["content"], TEXT)
+        self.assertEqual(body["response_format"], {"type": "json_object"})
+        self.assertEqual(body["thinking"], {"type": "disabled"})
 
-    def test_errors_do_not_expose_credentials_or_retry_other_provider(self):
+    def test_errors_do_not_expose_credentials_or_retry(self):
         error = HTTPError(ai.ENDPOINTS["deepseek"], 401, "unit-test-key", {}, io.BytesIO(b"unit-test-key"))
         with patch("urllib.request.urlopen", side_effect=error) as request:
             with self.assertRaises(ai.AIError) as caught:

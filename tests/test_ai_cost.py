@@ -2,7 +2,7 @@
 from decimal import Decimal
 import unittest
 
-from forge.ai_cost import estimate_cost, usage_counts, USD_TO_CNY
+from forge.ai_cost import estimate_cost, usage_counts
 
 
 PRICING = {"model": "test-model", "currency": "CNY", "input_per_million": "2",
@@ -18,13 +18,12 @@ class AICostTests(unittest.TestCase):
         self.assertEqual(cost["currency"], "CNY")
         self.assertEqual(Decimal(cost["minimum"]), Decimal("0.000770"))
         self.assertEqual(Decimal(cost["maximum"]), Decimal("0.001540"))
-        self.assertIsNone(cost["fx"])
         self.assertEqual([row["tokens"] for row in cost["rows"]], [300, 100, 117])
 
-    def test_openai_cached_input_is_subset_not_extra_charge(self):
-        counts = usage_counts("openai", {"input_tokens": 400, "output_tokens": 117, "total_tokens": 517,
-                                        "input_tokens_details": {"cached_tokens": 100}, "output_tokens_details": {"reasoning_tokens": 50}})
-        cost = estimate_cost("openai", "test-model", counts, PRICING)
+    def test_cached_input_is_subset_not_extra_charge(self):
+        counts = usage_counts("deepseek", {"prompt_tokens": 400, "completion_tokens": 117, "total_tokens": 517,
+                                        "prompt_tokens_details": {"cached_tokens": 100}, "output_tokens_details": {"reasoning_tokens": 50}})
+        cost = estimate_cost("deepseek", "test-model", counts, PRICING)
         self.assertEqual(Decimal(cost["minimum"]), Decimal("0.001586"))
         self.assertEqual(cost["minimum"], cost["maximum"])
         self.assertEqual(cost["currency"], "CNY")
@@ -32,19 +31,12 @@ class AICostTests(unittest.TestCase):
     def test_total_tokens_alone_cannot_determine_cost(self):
         self.assertEqual(estimate_cost("deepseek", "deepseek-flash", {"total_tokens": 517})["status"], "unavailable")
 
-    def test_usd_pricing_converts_amount_and_preserves_original_rates(self):
-        cost = estimate_cost("openai", "test-model", {"input_tokens": 400, "output_tokens": 117,
-                             "cached_input_tokens": 100}, PRICING | {"currency": "USD"})
-        self.assertEqual(cost["currency"], "CNY")
-        self.assertEqual(cost["original_currency"], "USD")
-        self.assertEqual(Decimal(cost["original_minimum"]), Decimal("0.001586"))
-        self.assertEqual(Decimal(cost["minimum"]), Decimal("0.001586") * USD_TO_CNY)
-        self.assertEqual(cost["rows"][0]["单价下限"], "2")
-        self.assertEqual(cost["fx"]["verified_at"], "2026-12-02")
-        self.assertTrue(cost["fx"]["source"].startswith("https://www.ecb.europa.eu/"))
+    def test_removed_provider_is_not_supported_for_costs(self):
+        self.assertEqual(estimate_cost("openai", "unused", {"prompt_tokens": 1, "completion_tokens": 1})["status"], "unavailable")
+        self.assertEqual(usage_counts("openai", {"prompt_tokens": 1}), {})
 
     def test_missing_cached_counts_produces_explicit_range(self):
-        cost = estimate_cost("openai", "test-model", {"input_tokens": 400, "output_tokens": 117}, PRICING)
+        cost = estimate_cost("deepseek", "test-model", {"prompt_tokens": 400, "completion_tokens": 117}, PRICING)
         self.assertEqual(Decimal(cost["minimum"]), Decimal("0.001136"))
         self.assertEqual(Decimal(cost["maximum"]), Decimal("0.001736"))
         self.assertIn("未返回缓存", cost["cache_note"])
@@ -64,17 +56,17 @@ class AICostTests(unittest.TestCase):
                 self.assertEqual(estimate_cost("deepseek", "deepseek-flash", base | overrides)["status"], "unavailable")
 
     def test_prices_must_match_model_and_have_valid_rates_and_provenance(self):
-        counts = {"input_tokens": 100, "output_tokens": 10}
+        counts = {"prompt_tokens": 100, "completion_tokens": 10}
         for overrides in ({"model": "other"}, {"input_per_million": -1}, {"output_per_million": "NaN"},
-                          {"cached_input_per_million": True}, {"currency": "EUR"}, {"source": ""}, {"verified_at": ""}):
+                          {"cached_input_per_million": True}, {"currency": "EUR"}, {"currency": "USD"}, {"source": ""}, {"verified_at": ""}):
             with self.subTest(overrides=overrides):
-                self.assertEqual(estimate_cost("openai", "test-model", counts, PRICING | overrides)["status"], "unavailable")
-        self.assertEqual(estimate_cost("openai", "test-model", counts)["status"], "unavailable")
+                self.assertEqual(estimate_cost("deepseek", "test-model", counts, PRICING | overrides)["status"], "unavailable")
+        self.assertEqual(estimate_cost("deepseek", "test-model", counts)["status"], "unavailable")
         self.assertEqual(estimate_cost("deepseek", "unknown-model", {"prompt_tokens": 100, "completion_tokens": 10})["status"], "unavailable")
 
     def test_configured_zero_rates_are_valid_and_free_usage_is_explicit(self):
         pricing = PRICING | {key: 0 for key in ("input_per_million", "cached_input_per_million", "output_per_million")}
-        cost = estimate_cost("openai", "test-model", {"input_tokens": 400, "output_tokens": 117}, pricing)
+        cost = estimate_cost("deepseek", "test-model", {"prompt_tokens": 400, "completion_tokens": 117}, pricing)
         self.assertEqual(Decimal(cost["minimum"]), Decimal(0))
         self.assertEqual(Decimal(cost["maximum"]), Decimal(0))
 
@@ -84,7 +76,7 @@ class AICostTests(unittest.TestCase):
                               "prompt_tokens_details": {"cached_tokens": 100}})
         self.assertEqual(counts["cached_input_tokens"], 100)
         self.assertEqual(counts["prompt_cache_hit_tokens"], 100)
-        self.assertEqual(usage_counts("openai", {"input_tokens": True, "output_tokens": -1}), {})
+        self.assertEqual(usage_counts("deepseek", {"prompt_tokens": True, "completion_tokens": -1}), {})
 
 
 if __name__ == "__main__":

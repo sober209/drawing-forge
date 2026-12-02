@@ -349,6 +349,8 @@ with tab_chat:
     ss.setdefault("confirm_snap", None)
     ss.setdefault("chat_run", None)
     ss.setdefault("ai_usage", None)
+    if ss.ai_usage and ss.ai_usage.get("服务") != "DeepSeek":
+        ss.ai_usage = None
 
     def _say(role: str, text: str) -> None:
         ss.chat_log.append((role, text))
@@ -357,10 +359,12 @@ with tab_chat:
 
     with col_chat, st.container(border=not BEFORE_DESIGN, key="df_col_chat"):
         available_ai = ai_configs()
-        modes = ["DeepSeek AI", "OpenAI AI", "规则识别"]
-        default_mode = 0 if available_ai["deepseek"].ready else 1 if available_ai["openai"].ready else 2
+        modes = ["DeepSeek AI", "规则识别"]
+        default_mode = 0 if available_ai["deepseek"].ready else 1
+        if "intake_engine" in ss and ss.intake_engine not in modes:
+            del ss["intake_engine"]
         engine = st.selectbox("需求识别方式", modes, index=default_mode, key="intake_engine")
-        provider = {"DeepSeek AI": "deepseek", "OpenAI AI": "openai"}.get(engine)
+        provider = "deepseek" if engine == "DeepSeek AI" else None
         ready = provider is None or available_ai[provider].ready
         if provider:
             if ready:

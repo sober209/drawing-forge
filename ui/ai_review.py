@@ -60,15 +60,10 @@ def render_usage(record):
     with st.expander("本次用量与计价依据"):
         if cost["status"] == "estimated":
             st.caption(cost["basis"])
-            currency = cost.get("original_currency", cost["currency"])
-            st.caption(f"价格核对日期：{cost['verified_at']}；原始单价币种：{currency}。")
+            currency = cost["currency"]
+            st.caption(f"价格核对日期：{cost['verified_at']}；单价币种：{currency}。")
             st.markdown(f"[查看价格来源]({cost['source']})")
-            if cost.get("fx"):
-                fx = cost["fx"]
-                st.caption(f"人民币参考折算：1 USD ≈ {_money(fx['usd_to_cny'])} CNY；汇率日期：{fx['verified_at']}，非实时结算汇率。")
-                st.markdown(f"[查看 ECB 参考汇率来源]({fx['source']})")
-            else:
-                st.caption("直接按人民币单价估算，无需汇率换算。")
+            st.caption("直接按人民币单价估算，无需汇率换算。")
             if cost["cache_note"]:
                 st.caption(cost["cache_note"])
             rows = []
