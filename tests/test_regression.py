@@ -1,0 +1,121 @@
+"""通过实际 DXF 文件验证出图、回读、验收和参数校验。"""
+
+from pathlib import Path
+import tempfile
+import unittest
+
+import ezdxf
+
+import cli
+from forge.extract import extract
+from forge.oqa import audit, summary
+from forge.render import build
+from forge.schema import Manifest, ManifestError
+
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+class RegressionTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="drawing-forge-regression-")
+        self.addCleanup(temporary.cleanup)
+        self.workdir = Path(temporary.name)
+
+    def build_example(self, filename):
+        manifest = Manifest.load(EXAMPLES / filename)
+        dxf = build(manifest, self.workdir / Path(filename).with_suffix(".dxf"))
+        return manifest, dxf
+
+    def assert_check_failed(self, checks, name):
+        matches = [check for check in checks if check.name == name]
+        self.assertEqual(len(matches), 1, f"检查项应唯一存在：{name}")
+        self.assertFalse(matches[0].ok, matches[0].as_dict())
+        self.assertEqual(matches[0].severity, "hard")
+
+    def test_examples_have_no_hard_errors(self):
+        for filename in (
+            "flange_160.json",
+            "plate_200x120.json",
+            "bracket_120x80.json",
+        ):
+            with self.subTest(example=filename):
+                manifest, dxf = self.build_example(filename)
+                checks = audit(manifest, extract(dxf))
+                self.assertEqual(
+                    summary(checks)["硬性错误"],
+                    0,
+                    [check.as_dict() for check in checks if not check.ok],
+                )
+                self.assertEqual(summary(checks)["结论"], "可交付")
+
+    def test_deleted_hole_fails_bolt_count_and_delivery(self):
+        manifest, dxf = self.build_example("flange_160.json")
+        cli.tamper(dxf)
+
+        facts = extract(dxf)
+        self.assertEqual(len(facts.hole_circles()), manifest.hole_n - 1)
+        checks = audit(manifest, facts)
+        self.assert_check_failed(checks, "螺栓孔数")
+        self.assertEqual(summary(checks)["结论"], "不可交付（存在硬性错误）")
+
+    def test_shifted_hole_group_fails_pcd(self):
+        manifest, dxf = self.build_example("flange_160.json")
+        before = extract(dxf).hole_circles()
+        cli.shift_holes(dxf, 3)
+
+        facts = extract(dxf)
+        after = facts.hole_circles()
+        self.assertEqual(len(after), manifest.hole_n)
+        for original, shifted in zip(before, after):
+            self.assertAlmostEqual(shifted["x"], original["x"] + 3)
+            self.assertAlmostEqual(shifted["y"], original["y"])
+            self.assertAlmostEqual(shifted["r"], original["r"])
+        self.assert_check_failed(audit(manifest, facts), "分布圆 PCD")
+
+    def test_mixed_hole_diameters_fail_even_when_average_matches(self):
+        manifest, dxf = self.build_example("flange_160.json")
+        doc = ezdxf.readfile(str(dxf))
+        holes = list(doc.modelspace().query('CIRCLE[layer=="HOLE"]'))
+        self.assertEqual(len(holes), manifest.hole_n)
+        holes[0].dxf.radius = 5
+        holes[1].dxf.radius = 7
+        doc.saveas(dxf)
+
+        facts = extract(dxf)
+        diameters = [circle["r"] * 2 for circle in facts.hole_circles()]
+        self.assertEqual(len(diameters), manifest.hole_n)
+        self.assertIn(10, diameters)
+        self.assertIn(14, diameters)
+        self.assertAlmostEqual(sum(diameters) / len(diameters), manifest.hole_d)
+        self.assert_check_failed(audit(manifest, facts), "螺栓孔径")
+
+    def test_offset_inner_circle_fails_concentricity(self):
+        manifest, dxf = self.build_example("flange_160.json")
+        doc = ezdxf.readfile(str(dxf))
+        outlines = list(doc.modelspace().query('CIRCLE[layer=="OUTLINE"]'))
+        self.assertEqual(len(outlines), 2)
+        inner = min(outlines, key=lambda circle: circle.dxf.radius)
+        center = inner.dxf.center
+        inner.dxf.center = (center.x + 1, center.y, center.z)
+        doc.saveas(dxf)
+
+        self.assert_check_failed(audit(manifest, extract(dxf)), "内外圆同心")
+
+    def test_plate_hole_crossing_outline_is_rejected(self):
+        data = Manifest.load(EXAMPLES / "plate_200x120.json").dump()
+        # 孔心仍在板内，但半径使孔越过右侧轮廓。
+        data["holes"] = [{"d": 8, "x": data["length"] / 2 - 1, "y": 0}]
+        with self.assertRaises(ManifestError):
+            Manifest.from_dict(data)
+
+    def test_flange_holes_intersecting_bore_are_rejected(self):
+        data = Manifest.load(EXAMPLES / "flange_160.json").dump()
+        # PCD 与内孔直径相等，螺栓孔会切入内孔。
+        data["pcd"] = data["id"]
+        with self.assertRaises(ManifestError):
+            Manifest.from_dict(data)
+
+
+if __name__ == "__main__":
+    unittest.main()

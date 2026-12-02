@@ -108,8 +108,15 @@ def render_plate(msp, m: Manifest):
 
     _dim(msp, (-L / 2, -W / 2), (L / 2, -W / 2), (0, -W / 2 - 18))
     _dim(msp, (L / 2, -W / 2), (L / 2, W / 2), (L / 2 + 18, 0), angle=90)
+    # 孔位基准尺寸：从左下角引到最靠边的孔（真实图纸不会只给一个总长总宽）
+    if m.holes:
+        xs = [h.x for h in m.holes]
+        ys = [h.y for h in m.holes]
+        _dim(msp, (-L / 2, -W / 2), (min(xs), min(ys)), (0, -W / 2 - 34))
+        _dim(msp, (-L / 2, -W / 2), (min(xs), min(ys)), (L / 2 + 34, 0), angle=90)
+
     _text(msp, f"板厚 {m.thickness:g}", -L / 2, W / 2 + 10, h=4.5)
-    _text(msp, f"{len(m.holes)} × Ø{_hole_d(m):g}", -L / 2, W / 2 + 19, h=4.5)
+    _text(msp, _hole_label(m), -L / 2, W / 2 + 19, h=4.5)
     return
 
 
@@ -138,7 +145,7 @@ def render_flange(msp, m: Manifest):
 
 def render_bracket(msp, m: Manifest):
     L, W = m.length, m.width
-    t = max(m.thickness, L * 0.15)
+    t = m._l_leg()          # 腿宽由 manifest 决定，不再凭 length*0.15 猜
     pts = [(-L / 2, -W / 2), (L / 2, -W / 2), (L / 2, -W / 2 + t),
            (-L / 2 + t, -W / 2 + t), (-L / 2 + t, W / 2), (-L / 2, W / 2)]
     msp.add_lwpolyline(pts, close=True, dxfattribs={"layer": "OUTLINE"})
@@ -147,12 +154,23 @@ def render_bracket(msp, m: Manifest):
         _center_marks(msp, h.x, h.y, h.r())
     _dim(msp, (-L / 2, -W / 2), (L / 2, -W / 2), (0, -W / 2 - 18))
     _dim(msp, (L / 2, -W / 2), (L / 2, W / 2), (L / 2 + 18, 0), angle=90)
-    _text(msp, f"料厚 {m.thickness:g}", -L / 2, W / 2 + 10, h=4.5)
-    _text(msp, f"{len(m.holes)} × Ø{_hole_d(m):g}", -L / 2, W / 2 + 19, h=4.5)
+    _dim(msp, (-L / 2, -W / 2), (-L / 2 + t, -W / 2), (0, W / 2 + 12))
+    _text(msp, f"料厚 {m.thickness:g}  腿宽 {t:g}", -L / 2, W / 2 + 24, h=4.5)
+    _text(msp, _hole_label(m), -L / 2, W / 2 + 33, h=4.5)
 
 
 def _hole_d(m: Manifest) -> float:
     return m.holes[0].d if m.holes else 0.0
+
+
+def _hole_label(m: Manifest) -> str:
+    """混合孔径时不能拿第一个孔代表全部（codex 指出的标注错误）。"""
+    ds = sorted({round(h.d, 2) for h in m.holes})
+    if not ds:
+        return "无孔"
+    if len(ds) == 1:
+        return f"{len(m.holes)} × Ø{ds[0]:g}"
+    return " / ".join(f"Ø{d:g}" for d in ds) + f"（共 {len(m.holes)} 孔）"
 
 
 def build(m: Manifest, out_dxf: str | Path) -> Path:

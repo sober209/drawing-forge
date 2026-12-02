@@ -1,4 +1,17 @@
-{"part":"bracket","name":"L 型支架","material":"304","qty":4,"thickness":5,
- "length":120,"width":80,
- "holes":[{"d":9,"x":40,"y":20},{"d":9,"x":40,"y":-20},{"d":9,"x":-30,"y":20}],
- "note":"三孔支架"}
+{
+  "part": "bracket",
+  "name": "L 形支架",
+  "material": "Q235B",
+  "qty": 4,
+  "units": "mm",
+  "thickness": 3,
+  "length": 120,
+  "width": 80,
+  "leg": 30,
+  "holes": [
+    {"d": 9, "x": 30, "y": -25, "note": "长腿安装孔"},
+    {"d": 9, "x": -15, "y": -25, "note": "长腿安装孔"},
+    {"d": 9, "x": -45, "y": 15, "note": "短腿安装孔"}
+  ],
+  "note": "展开图，折弯后为 L 形"
+}

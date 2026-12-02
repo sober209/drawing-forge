@@ -5,17 +5,27 @@
 因为"自己画的图自己说对"不算证据。
 
 硬错误不可被高分抵消：任何一条 FAIL，这张图就不该进车间。
+
+v2 修订（依据 codex 评审）：
+  1. 法兰不再"取孔径平均"——逐孔比对，Ø10/Ø14 混装会立刻暴露；
+  2. PCD 以**外圆圆心**为基准，整组孔平移能被查出来（旧版用孔群自身中心，恒等于 0 偏差）；
+  3. 补同心度、均布角度、重复孔；
+  4. 板厚改为精确匹配「板厚 6」，不再用 "6" 做子串搜索；
+  5. 数量真的比对，缺证据算失败而不是跳过；
+  6. 支架补轮廓存在性与"孔是否落在 L 形材料内"。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from statistics import mean
+import math
 
 from .extract import Facts
 from .schema import Manifest
 
 TOL = 0.5          # mm，图纸表达的精度足够；这是"可辩护的容差"
-TOL_ANGLE = 0.02
+TOL_POS = 1.0      # mm，孔位容差
+TOL_ANGLE_DEG = 0.5
 
 
 @dataclass
@@ -54,95 +64,170 @@ def _hole_centers(f: Facts) -> list[tuple[float, float, float]]:
     return [(c["x"], c["y"], c["r"] * 2) for c in f.hole_circles()]
 
 
+def _title(f: Facts) -> dict[str, str]:
+    """标题栏是「标签 → 值」的竖排两列，按出现顺序两两配对。"""
+    title: dict[str, str] = {}
+    texts = [t["content"].strip() for t in f.texts]
+    labels = {"零件名称", "材料", "数量", "比例", "日期", "图号"}
+    for i, t in enumerate(texts):
+        if t in labels and i + 1 < len(texts):
+            title.setdefault(t, texts[i + 1].strip())
+    return title
+
+
 def audit(m: Manifest, f: Facts) -> list[Check]:
     checks: list[Check] = []
-
-    # ---------- 通用：标题栏信息 ----------
-    title = {}
+    title = _title(f)
     texts = [t["content"].strip() for t in f.texts]
-    for i, t in enumerate(texts):
-        if t in ("零件名称", "材料", "数量") and i + 1 < len(texts):
-            title.setdefault(t, texts[i + 1])
+    holes = _hole_centers(f)
 
+    # ---------- 通用：标题栏 ----------
     if "零件名称" in title:
         checks.append(Check("零件名称", m.name, title["零件名称"],
                             m.name in title["零件名称"] or title["零件名称"] in m.name))
     else:
-        checks.append(Check("零件名称", m.name, "标题栏未找到", False, "soft"))
+        checks.append(Check("零件名称", m.name, "标题栏未找到", False))
 
     if "材料" in title:
         checks.append(Check("材料", m.material, title["材料"],
                             m.material.lower() in title["材料"].lower()))
+    else:
+        checks.append(Check("材料", m.material, "标题栏未找到", False))
 
-    holes = _hole_centers(f)
+    if "数量" in title:
+        try:
+            act_qty = int(float(title["数量"]))
+            checks.append(Check("数量", str(m.qty), str(act_qty), act_qty == m.qty))
+        except ValueError:
+            checks.append(Check("数量", str(m.qty), title["数量"], False))
+    else:
+        checks.append(Check("数量", str(m.qty), "标题栏未找到", False))
 
     # ---------- 分零件核对 ----------
     if m.part == "plate":
-        bb = _outline_bbox(f)
-        if bb:
-            w, h = bb[2] - bb[0], bb[3] - bb[1]
-            checks.append(Check("板长", f"{m.length:g}", f"{w:.2f}", _near(w, m.length)))
-            checks.append(Check("板宽", f"{m.width:g}", f"{h:.2f}", _near(h, m.width)))
-        else:
-            checks.append(Check("外形轮廓", "矩形", "未找到 OUTLINE 图层图元", False))
-
-        checks.append(Check("孔数", str(len(m.holes)), str(len(holes)),
-                            len(holes) == len(m.holes)))
-
-        exp_d = sorted({round(h.d, 2) for h in m.holes})
-        act_d = sorted({round(x[2], 2) for x in holes})
-        checks.append(Check("孔径", " / ".join(f"Ø{d:g}" for d in exp_d),
-                            " / ".join(f"Ø{d:g}" for d in act_d), exp_d == act_d))
-
-        missing = []
-        for h in m.holes:
-            if not any(_near(h.x, x, 1.0) and _near(h.y, y, 1.0) for x, y, _ in holes):
-                missing.append(f"({h.x:g},{h.y:g})")
-        checks.append(Check("孔位", f"{len(m.holes)} 个位置", "全部命中" if not missing
-                            else "缺失 " + " ".join(missing), not missing))
-
-        checks.append(Check("板厚标注", f"{m.thickness:g} mm",
-                            "已标注" if any(f"{m.thickness:g}" in t for t in texts) else "缺失",
-                            any(f"{m.thickness:g}" in t for t in texts), "soft"))
-
+        checks += _audit_plate(m, f, holes, texts)
     elif m.part == "flange":
-        oc = f.outline_circles()
-        ds = sorted(c["r"] * 2 for c in oc)
-        if len(ds) >= 2:
-            checks.append(Check("外径", f"Ø{m.od:g}", f"Ø{ds[-1]:.2f}", _near(ds[-1], m.od)))
-            checks.append(Check("内孔", f"Ø{m.id:g}", f"Ø{ds[0]:.2f}", _near(ds[0], m.id)))
-        else:
-            checks.append(Check("法兰轮廓", "外圆+内孔", f"只找到 {len(ds)} 个轮廓圆", False))
-
-        checks.append(Check("螺栓孔数", str(m.hole_n), str(len(holes)),
-                            len(holes) == m.hole_n))
-        if holes and m.hole_d:
-            act_d = round(mean(x[2] for x in holes), 2)
-            checks.append(Check("螺栓孔径", f"Ø{m.hole_d:g}", f"Ø{act_d:g}",
-                                _near(act_d, m.hole_d)))
-        if holes and m.pcd:
-            cx = mean(x for x, _, _ in holes)
-            cy = mean(y for _, y, _ in holes)
-            act_pcd = 2 * mean(((x - cx) ** 2 + (y - cy) ** 2) ** 0.5 for x, y, _ in holes)
-            checks.append(Check("分布圆 PCD", f"{m.pcd:g}", f"{act_pcd:.2f}",
-                                _near(act_pcd, m.pcd, 1.0)))
-
-    else:  # bracket
-        bb = _outline_bbox(f)
-        if bb:
-            w, h = bb[2] - bb[0], bb[3] - bb[1]
-            checks.append(Check("支架长", f"{m.length:g}", f"{w:.2f}", _near(w, m.length)))
-            checks.append(Check("支架宽", f"{m.width:g}", f"{h:.2f}", _near(h, m.width)))
-        checks.append(Check("孔数", str(len(m.holes)), str(len(holes)),
-                            len(holes) == len(m.holes)))
+        checks += _audit_flange(m, f, holes)
+    else:
+        checks += _audit_bracket(m, f, holes)
 
     # ---------- 图纸卫生 ----------
-    if "0" in [l.upper() for l in f.layers if l != "0"]:
-        pass
     stray = [t for t in f.texts if t["layer"].upper() == "0"]
     checks.append(Check("图元归层", "无游离在 0 层的文字", f"{len(stray)} 条",
                         len(stray) == 0, "soft"))
     return checks
+
+
+# ---------------------------------------------------------------- plate
+def _audit_plate(m: Manifest, f: Facts, holes, texts) -> list[Check]:
+    out: list[Check] = []
+    bb = _outline_bbox(f)
+    if bb:
+        w, h = bb[2] - bb[0], bb[3] - bb[1]
+        out.append(Check("板长", f"{m.length:g}", f"{w:.2f}", _near(w, m.length)))
+        out.append(Check("板宽", f"{m.width:g}", f"{h:.2f}", _near(h, m.width)))
+    else:
+        out.append(Check("外形轮廓", "矩形", "未找到 OUTLINE 图层图元", False))
+
+    out.append(Check("孔数", str(len(m.holes)), str(len(holes)),
+                     len(holes) == len(m.holes)))
+
+    exp_d = sorted({round(h.d, 2) for h in m.holes})
+    act_d = sorted({round(x[2], 2) for x in holes})
+    out.append(Check("孔径", " / ".join(f"Ø{d:g}" for d in exp_d),
+                     " / ".join(f"Ø{d:g}" for d in act_d), exp_d == act_d))
+
+    missing = [f"({h.x:g},{h.y:g})" for h in m.holes
+               if not any(_near(h.x, x, TOL_POS) and _near(h.y, y, TOL_POS) for x, y, _ in holes)]
+    out.append(Check("孔位", f"{len(m.holes)} 个位置",
+                     "全部命中" if not missing else "缺失 " + " ".join(missing), not missing))
+
+    # 板厚：精确匹配「板厚 6」，不用子串
+    thick_ok = any(t in (f"板厚 {m.thickness:g}", f"厚度 {m.thickness:g}") for t in texts)
+    out.append(Check("板厚标注", f"板厚 {m.thickness:g}", "已标注" if thick_ok else "缺失",
+                     thick_ok, "soft"))
+    return out
+
+
+# ---------------------------------------------------------------- flange
+def _audit_flange(m: Manifest, f: Facts, holes) -> list[Check]:
+    out: list[Check] = []
+    oc = f.outline_circles()
+    if len(oc) < 2:
+        out.append(Check("法兰轮廓", "外圆 + 内孔", f"只找到 {len(oc)} 个轮廓圆", False))
+        return out
+
+    outer = max(oc, key=lambda c: c["r"])
+    inner = min(oc, key=lambda c: c["r"])
+    out.append(Check("外径", f"Ø{m.od:g}", f"Ø{outer['r'] * 2:.2f}",
+                     _near(outer["r"] * 2, m.od)))
+    out.append(Check("内孔", f"Ø{m.id:g}", f"Ø{inner['r'] * 2:.2f}",
+                     _near(inner["r"] * 2, m.id)))
+
+    # 同心度
+    center_off = math.hypot(outer["x"] - inner["x"], outer["y"] - inner["y"])
+    out.append(Check("内外圆同心", "0（同一圆心）", f"{center_off:.2f} mm",
+                     center_off <= TOL))
+
+    out.append(Check("螺栓孔数", str(m.hole_n), str(len(holes)),
+                     len(holes) == m.hole_n))
+    if not holes:
+        return out
+
+    # 逐孔直径：不再取平均
+    bad_d = [f"({x:.0f},{y:.0f})Ø{d:g}" for x, y, d in holes if not _near(d, m.hole_d)]
+    out.append(Check("螺栓孔径", f"Ø{m.hole_d:g}",
+                     "全部一致" if not bad_d else "异常 " + " ".join(bad_d), not bad_d))
+
+    # 逐孔半径：以**外圆圆心**为基准，整组平移会被抓到
+    radii = [math.hypot(x - outer["x"], y - outer["y"]) for x, y, _ in holes]
+    worst_i = max(range(len(radii)), key=lambda i: abs(radii[i] - m.pcd / 2))
+    worst = radii[worst_i]
+    wx, wy, _ = holes[worst_i]
+    out.append(Check(
+        "分布圆 PCD", f"{m.pcd:g}（半径 {m.pcd / 2:g}）",
+        f"最差孔 ({wx:.1f},{wy:.1f}) 半径 {worst:.2f}",
+        _near(worst, m.pcd / 2)))
+
+    # 均布角度
+    if m.hole_n >= 3 and len(holes) >= 3:
+        angles = sorted(math.degrees(math.atan2(y - outer["y"], x - outer["x"])) % 360
+                        for x, y, _ in holes)
+        gaps = [(angles[(i + 1) % len(angles)] - angles[i]) % 360 for i in range(len(angles))]
+        step = 360.0 / m.hole_n
+        bad_gap = max(abs(g - step) for g in gaps)
+        out.append(Check("孔均布", f"间隔 {step:.1f}°", f"最大偏差 {bad_gap:.2f}°",
+                         bad_gap <= TOL_ANGLE_DEG, "soft"))
+
+    # 重复孔
+    dup = []
+    for i in range(len(holes)):
+        for j in range(i + 1, len(holes)):
+            if math.hypot(holes[i][0] - holes[j][0], holes[i][1] - holes[j][1]) < m.hole_d / 2:
+                dup.append(f"{i + 1}/{j + 1}")
+    out.append(Check("重复孔", "无", "无" if not dup else "重复 " + " ".join(dup), not dup))
+    return out
+
+
+# ---------------------------------------------------------------- bracket
+def _audit_bracket(m: Manifest, f: Facts, holes) -> list[Check]:
+    out: list[Check] = []
+    bb = _outline_bbox(f)
+    if not bb:
+        out.append(Check("支架轮廓", "L 形展开图", "未找到 OUTLINE 图层图元", False))
+    else:
+        w, h = bb[2] - bb[0], bb[3] - bb[1]
+        out.append(Check("支架长", f"{m.length:g}", f"{w:.2f}", _near(w, m.length)))
+        out.append(Check("支架宽", f"{m.width:g}", f"{h:.2f}", _near(h, m.width)))
+
+    out.append(Check("孔数", str(len(m.holes)), str(len(holes)),
+                     len(holes) == len(m.holes)))
+
+    # 孔必须落在 L 形材料内（用 manifest 的几何，检查"图纸本身合不合理"）
+    outside = [f"({x:.0f},{y:.0f})" for x, y, _ in holes if not m._inside(x, y, pad=0.0)]
+    out.append(Check("孔在材料内", "全部落在 L 形腿内",
+                     "全部在内" if not outside else "悬空 " + " ".join(outside), not outside))
+    return out
 
 
 def summary(checks: list[Check]) -> dict:
@@ -157,4 +242,5 @@ def summary(checks: list[Check]) -> dict:
         "硬性错误": len(hard_failed),
         "得分": score,
         "结论": "可交付" if not hard_failed else "不可交付（存在硬性错误）",
+        "未覆盖项": "凸台/倒角/公差/表面粗糙度/三维装配——当前版本不支持，报告中不得视为已验收",
     }
