@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import io
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -99,25 +100,57 @@ mode = st.radio("选择", ["不动它（正常出图）", "删掉一个孔", "�
 
 go = st.button("生成并验收", type="primary", use_container_width=True)
 
+
+def run_once(spec: dict, mode: str) -> dict:
+    """生成一次，结果全部转成 bytes / 纯数据返回。
+
+    临时目录用完立刻删（云端长期运行会累积）；
+    结果存进 session_state，这样点下载按钮触发重跑时结果不会消失。
+    """
+    m = Manifest.from_dict(spec)
+    outdir = Path(tempfile.mkdtemp(prefix="df_"))
+    try:
+        dxf = build(m, outdir / "part.dxf")
+        if mode == "删掉一个孔":
+            tamper(dxf)
+        elif mode.startswith("整组孔"):
+            shift_holes(dxf, 3.0)
+
+        png = preview(dxf, outdir / "part.png")
+        facts = extract(dxf)
+        checks = audit(m, facts)
+        return {
+            "png": Path(png).read_bytes(),
+            "dxf": Path(dxf).read_bytes(),
+            "summary": summary(checks),
+            "checks": checks,
+            "bom_rows": bom(facts, dxf),
+            "manifest": m.dump(),
+            "name": m.name,
+            "mode": mode,
+            "n_circles": len(facts.circles),
+            "n_polylines": len(facts.polylines),
+            "n_texts": len(facts.texts),
+            "layers": list(facts.layers),
+        }
+    finally:
+        shutil.rmtree(outdir, ignore_errors=True)
+
+
 if go:
     try:
-        m = Manifest.from_dict(spec)
+        st.session_state["run"] = run_once(spec, mode)
+        st.session_state["run_spec"] = dict(spec)
     except ManifestError as e:
+        st.session_state.pop("run", None)
         st.error(f"参数不合法：{e}")
-        st.stop()
 
-    outdir = Path(tempfile.mkdtemp(prefix="df_"))
-    dxf = build(m, outdir / "part.dxf")
-    if mode == "删掉一个孔":
-        tamper(dxf)
-    elif mode.startswith("整组孔"):
-        shift_holes(dxf, 3.0)
+r = st.session_state.get("run")
+if r:
+    if st.session_state.get("run_spec") != dict(spec):
+        st.info("参数已改，点上面的「生成并验收」重新出图。下面仍是上一次的结果。")
 
-    png = preview(dxf, outdir / "part.png")
-    facts = extract(dxf)
-    checks = audit(m, facts)
-    s = summary(checks)
-
+    s = r["summary"]
     st.divider()
     a, b, c, d = st.columns(4)
     a.metric("检查项", s["检查项"])
@@ -130,37 +163,35 @@ if go:
     else:
         st.success(f"结论：{s['结论']}")
 
-    st.image(str(png), caption=f"{m.name} · {s['结论']}")
+    st.image(r["png"], caption=f"{r['name']} · {s['结论']}")
 
     st.markdown("#### 验收清单")
     rows = [{"检查项": c_.name, "要求": c_.expected, "实测": c_.actual,
              "结果": "通过" if c_.ok else "不通过",
-             "级别": "硬性" if c_.severity == "hard" else "提示"} for c_ in checks]
+             "级别": "硬性" if c_.severity == "hard" else "提示"} for c_ in r["checks"]]
     st.dataframe(rows, use_container_width=True, hide_index=True)
 
     st.markdown("#### 从图纸反读出的 BOM")
-    bom_rows = bom(facts, dxf)
-    st.dataframe(bom_rows, use_container_width=True, hide_index=True)
+    st.dataframe(r["bom_rows"], use_container_width=True, hide_index=True)
 
-    tampered = mode != "不动它（正常出图）"
+    tampered = r["mode"] != "不动它（正常出图）"
     suffix = {"删掉一个孔": "-tampered-missing-hole",
-              "整组孔偏移 3 mm": "-tampered-shifted-3mm"}.get(mode, "")
+              "整组孔偏移 3 mm": "-tampered-shifted-3mm"}.get(r["mode"], "")
     if tampered:
         st.warning("这是**演示破坏品**：图纸已被故意改坏，不能当合格图交付。"
                    "下载仅用于你自己在 CAD 里对照检查。")
     st.download_button(
         "下载演示破坏品（不可交付）" if tampered else "下载已验收 DXF",
-        data=dxf.read_bytes(),
+        data=r["dxf"],
         file_name=f"{(Path(spec['name']).stem or 'part')}{suffix}.dxf",
-        mime="application/dxf")
+        mime="application/octet-stream")
 
     st.caption("以下两段是给工程师看的证据链，面向业务演示时可以跳过。")
     with st.expander("这张图是怎么生成的（manifest 原文）"):
-        st.json(m.dump())
+        st.json(r["manifest"])
     with st.expander("独立读图的证据（extract 结果）"):
-        st.code(f"圆 {len(facts.circles)} / 多段线 {len(facts.polylines)} / 文字 {len(facts.texts)}"
-                f"\n图层：{', '.join(facts.layers)}")
-        st.markdown(to_markdown(bom_rows))
+        st.code(f"圆 {r['n_circles']} / 多段线 {r['n_polylines']} / 文字 {r['n_texts']}"
+                f"\n图层：{', '.join(r['layers'])}")
 
 st.divider()
 st.caption("姚鸿韬 · 2027 届本科 · 数学与应用数学 · 求职方向：AI 应用开发 / CAD 自动化")
@@ -168,5 +199,6 @@ st.caption(
     "当前版本验证的是：轮廓尺寸、孔的直径与位置、法兰同心度与分布圆、标题栏信息、"
     "孔是否落在材料内。**不验证**倒角、公差、表面粗糙度、三维装配——报告里不会假装验过。"
 )
+
 
 

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+import threading
 from datetime import date
 from pathlib import Path
 
@@ -197,15 +198,32 @@ def build(m: Manifest, out_dxf: str | Path) -> Path:
 
 BUNDLED_FONT = Path(__file__).resolve().parent.parent / "assets" / "SourceHanSansCN-Regular.otf"
 
+# 字体初始化只做一次，并加锁：Streamlit 每个 session 是一个线程，
+# 共享进程内的 matplotlib rcParams 与 ezdxf 字体索引，并发初始化会打架。
+_FONT_LOCK = threading.Lock()
+_FONT_READY: tuple[str, str] | None = None
+
 
 def _cjk_font() -> tuple[str, str]:
-    """返回 (字体文件名, 字体族名)。
+    """返回 (字体文件名, 字体族名)。每个进程只真正解析一次。
 
     优先用仓库里自带的思源黑体（OFL 授权，可随代码分发）——
     因为 Streamlit Cloud 的 Debian 镜像装不装得上中文字体是不确定的，
     把字体放进仓库，部署就不再依赖系统包。
     找不到自带字体时，退回本机系统字体。
     """
+    global _FONT_READY
+    if _FONT_READY is not None:
+        return _FONT_READY
+
+    with _FONT_LOCK:
+        if _FONT_READY is not None:
+            return _FONT_READY
+        _FONT_READY = _resolve_cjk_font()
+        return _FONT_READY
+
+
+def _resolve_cjk_font() -> tuple[str, str]:
     from matplotlib import font_manager
     from matplotlib.font_manager import FontProperties
 
@@ -272,3 +290,4 @@ def preview(dxf_path: str | Path, png_path: str | Path, dpi: int = 200) -> Path:
     fig.savefig(str(png_path), dpi=dpi, facecolor="white")
     plt.close(fig)
     return Path(png_path)
+
