@@ -111,7 +111,7 @@ API 密钥通过服务端 `st.secrets` 或项目专用环境变量读取。真�
 | Git / GitHub | 源码版本管理、提交记录、公开仓库和推送 |
 | Streamlit Community Cloud | 从 GitHub 部署网页，通过公网访问，使用 Secrets 配置服务端凭据 |
 
-截至本次 README 更新，`unittest` 实际发现 **43 项测试**。测试数量会随开发变化，以本地运行结果为准。当前尚未配置 GitHub Actions 自动测试流水线，也没有容器化或企业内网部署验证。
+截至本次 README 更新，`unittest` 实际发现 **46 项测试**。测试数量会随开发变化，以本地运行结果为准。当前尚未配置 GitHub Actions 自动测试流水线，也没有容器化或企业内网部署验证。
 
 ## 对应的学习与工程实践
 

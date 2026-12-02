@@ -48,6 +48,42 @@ class AIIntakeTests(unittest.TestCase):
         self.assertIn("DeepSeek", candidates["length"].extractor)
         self.assertEqual(intake.to_spec(candidates)["holes"][0], {"x": -85, "y": -45, "d": 8})
 
+    def test_openai_base_url_config_and_environment_precedence(self):
+        secrets = {"ai": {"openai": {"api_key": "saved", "model": "test-model", "base_url": "https://saved.example/v1"}}}
+        self.assertEqual(ai.load_configs(secrets, {})["openai"].base_url, "https://saved.example/v1")
+        configs = ai.load_configs(secrets, {"DRAWINGFORGE_OPENAI_BASE_URL": "https://override.example/api/v1",
+                                           "OPENAI_BASE_URL": "https://unrelated.example/v1"})
+        self.assertEqual(configs["openai"].base_url, "https://override.example/api/v1")
+        self.assertEqual(ai.load_configs({}, {"OPENAI_BASE_URL": "https://unrelated.example/v1"})["openai"].base_url, "")
+        self.assertEqual(ai._endpoint(configs["deepseek"]), ai.ENDPOINTS["deepseek"])
+
+    def test_openai_custom_base_url_routes_responses_request(self):
+        content = json.dumps(payload(item()), ensure_ascii=False)
+        data = {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": content}]}]}
+        for base, endpoint in [("", ai.ENDPOINTS["openai"]), ("  ", ai.ENDPOINTS["openai"]),
+                               (" https://gateway.example/api/v1/// ", "https://gateway.example/api/v1/responses"),
+                               ("http://localhost:8000/v1", "http://localhost:8000/v1/responses")]:
+            with self.subTest(base=base), patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(data).encode())) as request:
+                result = ai.parse_message(TEXT, ai.Config("openai", "unit-test-key", "test-model", base_url=base))
+                sent = request.call_args.args[0]
+                self.assertEqual(sent.full_url, endpoint)
+                self.assertEqual(sent.get_header("Authorization"), "Bearer unit-test-key")
+                self.assertEqual(json.loads(sent.data)["input"], TEXT)
+                self.assertIs(json.loads(sent.data)["store"], False)
+                self.assertEqual(result.candidates["length"].value, 200)
+                request.assert_called_once()
+
+    def test_invalid_openai_base_urls_fail_before_network_request(self):
+        for base in ("gateway.example/v1", "ftp://gateway.example/v1", "https:///v1", "https://user:secret@gateway.example/v1",
+                     "https://gateway.example/v1?key=secret", "https://gateway.example/v1#fragment",
+                     "https://gateway.example:bad/v1", "https://gate way.example/v1", "https://gateway.example/\n/v1", 42, None):
+            with self.subTest(base=base), patch("urllib.request.urlopen") as request:
+                with self.assertRaises(ai.AIError) as caught:
+                    ai.parse_message(TEXT, ai.Config("openai", "unit-test-key", "test-model", base_url=base))
+                self.assertNotIn("secret", str(caught.exception))
+                self.assertNotIn("unit-test-key", str(caught.exception))
+                request.assert_not_called()
+
     def test_fabricated_evidence_and_values_are_rejected(self):
         for data in (payload(item(evidence="长度20厘米")), payload(item(value=200)),
                      payload(item("material", "304", "", "Q235B")), payload(item(value=True))):

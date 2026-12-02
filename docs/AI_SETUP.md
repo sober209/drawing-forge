@@ -26,12 +26,17 @@ model = "deepseek-flash"
 [ai.openai]
 api_key = ""
 model = ""
+base_url = "https://api.openai.com/v1"
 ```
 
 密钥填入 Streamlit Cloud 控制台，不填在网站的公开设置栏、不发到聊天、不提交到 GitHub。
 模板也在 `.streamlit/secrets.toml.example`。本地开发可复制为 `.streamlit/secrets.toml`，该真实配置文件已被 Git 忽略。
 
-服务端也支持显式环境变量：`DRAWINGFORGE_DEEPSEEK_API_KEY`、`DRAWINGFORGE_DEEPSEEK_MODEL`、`DRAWINGFORGE_OPENAI_API_KEY`、`DRAWINGFORGE_OPENAI_MODEL`。只读取这些项目专用环境变量，避免误用其他开发工具的凭据。
+`ai.openai.base_url` 可省略或留空，默认使用 `https://api.openai.com/v1`。接入自己的兼容网关时填写 API 基础地址，例如 `https://gateway.example.com/v1`，程序自动追加 `/responses`，支持末尾有或没有 `/`。地址需要保留服务商要求的路径前缀，不要填写完整的 `/responses` 接口地址；不接受 URL 内嵌账号、查询参数或片段。支持 HTTP(S)，本地服务可填 `http://localhost:8000/v1`。
+
+自定义地址仍须支持 **Responses API 与 JSON 输出**；只支持 Chat Completions 的服务无法通过修改地址直接兼容。所选 OpenAI 段的 API Key 和本条需求会发送到这个地址；兼容网关的单价应在 `ai.openai.pricing` 中按其实际价格配置。
+
+服务端也支持显式环境变量：`DRAWINGFORGE_DEEPSEEK_API_KEY`、`DRAWINGFORGE_DEEPSEEK_MODEL`、`DRAWINGFORGE_OPENAI_API_KEY`、`DRAWINGFORGE_OPENAI_MODEL`、`DRAWINGFORGE_OPENAI_BASE_URL`。非空环境变量优先于 Secrets。只读取这些项目专用环境变量，避免误用其他开发工具的凭据。
 
 ## 配置后怎么验证
 
