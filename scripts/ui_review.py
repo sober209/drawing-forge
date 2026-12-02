@@ -247,6 +247,8 @@ with sync_playwright() as p:
     snap(page, "uploaded-result.png", "#workspace")
 
     page.get_by_role("tab", name="需求与参数表", exact=True).click()
+    page.get_by_role("combobox", name="需求识别方式", exact=True).click()
+    page.get_by_role("option", name="规则识别", exact=True).click()
     snap(page, "tab-intake.png", "#workspace")
     page.get_by_role("textbox", name="底板需求", exact=True).fill("安装底板，长 200 毫米、宽 120 毫米、板厚 6 毫米，孔径 8 毫米，孔心距边 15 毫米，Q235B，数量 2。")
     page.get_by_role("button", name="发送", exact=True).click()

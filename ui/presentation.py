@@ -38,6 +38,12 @@ def _render_settings():
                   use_container_width=True)
         st.divider()
         st.caption("外观设置在本次会话中保留。")
+        from .ai_settings import configs
+        st.subheader("AI 服务")
+        for provider, config in configs().items():
+            label = "DeepSeek" if provider == "deepseek" else "OpenAI"
+            st.caption(f"{label}：{'已配置' if config.ready else '待配置 API 密钥与模型'}")
+        st.caption("在「需求与参数表」选择服务。API 按调用计费，密钥由网站管理员在服务端配置。")
     return {
         "appearance": {"跟随系统": "system", "浅色": "light", "深色": "dark"}[appearance],
         "accent": {"蓝色": "blue", "靛蓝": "indigo", "青绿": "teal"}[accent],

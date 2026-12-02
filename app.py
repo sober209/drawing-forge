@@ -10,6 +10,7 @@ import streamlit as st
 
 from forge import general
 from forge import intake
+from forge import ai_intake
 from forge.extract import extract, bom, to_markdown
 from forge.oqa import audit, summary
 from forge.render import build, preview
@@ -17,6 +18,7 @@ from forge.report import build_report, sha256, RULE_VERSION
 from forge.schema import Manifest, ManifestError
 from cli import tamper, shift_holes
 from ui.presentation import render_shell, render_gallery, showcase_enabled
+from ui.ai_settings import configs as ai_configs
 
 st.set_page_config(page_title="DrawingForge · 图纸验收台", page_icon=":material/design_services:",
                    layout="wide", initial_sidebar_state="collapsed")
@@ -345,6 +347,7 @@ with tab_chat:
     ss.setdefault("draft", {})
     ss.setdefault("confirm_snap", None)
     ss.setdefault("chat_run", None)
+    ss.setdefault("ai_usage", None)
 
     def _say(role: str, text: str) -> None:
         ss.chat_log.append((role, text))
@@ -352,9 +355,22 @@ with tab_chat:
     col_chat, col_chat_result = st.columns(LEFT_RIGHT, gap="large")
 
     with col_chat, st.container(border=not BEFORE_DESIGN, key="df_col_chat"):
+        available_ai = ai_configs()
+        modes = ["DeepSeek AI", "OpenAI AI", "规则识别"]
+        default_mode = 0 if available_ai["deepseek"].ready else 1 if available_ai["openai"].ready else 2
+        engine = st.selectbox("需求识别方式", modes, index=default_mode, key="intake_engine")
+        provider = {"DeepSeek AI": "deepseek", "OpenAI AI": "openai"}.get(engine)
+        ready = provider is None or available_ai[provider].ready
+        if provider:
+            if ready:
+                st.caption(f"模型：{available_ai[provider].model}。发送后仅本条需求文字会提交给 {ai_intake.LABELS[provider]}；AI 提出的参数需要你确认。")
+            else:
+                st.info(f"{ai_intake.LABELS[provider]} 尚未配置，请由管理员在 Streamlit Cloud 的 Secrets 中添加 API 密钥和模型 ID。当前可选择「规则识别」。")
+        else:
+            st.caption("本地规则识别，不调用 AI 服务。")
         with st.form("chat_form", clear_on_submit=True):
-            msg = st.text_input("底板需求", placeholder="描述尺寸、孔径、孔心距边、材料和数量")
-            sent = st.form_submit_button("发送", type="primary", use_container_width=True)
+            msg = st.text_input("底板需求", placeholder="描述尺寸、孔径、孔心距边、材料和数量", max_chars=ai_intake.MAX_TEXT)
+            sent = st.form_submit_button("发送", type="primary", use_container_width=True, disabled=not ready)
         st.caption("当前仅支持四角等径通孔的安装底板。")
         with st.expander("查看示例"):
             st.caption("安装底板，长 200 毫米、宽 120 毫米、板厚 6 毫米，孔径 8 毫米，"
@@ -368,7 +384,15 @@ with tab_chat:
                 _say("system", "已统一换算为 mm。")
                 st.rerun()
             try:
-                cand = intake.parse_plate_message(msg)
+                if provider:
+                    with st.spinner(f"{ai_intake.LABELS[provider]} 正在整理需求…"):
+                        ai_result = ai_intake.parse_message(msg, available_ai[provider])
+                    cand = ai_result.candidates
+                    ss.ai_usage = {"服务": ai_intake.LABELS[provider], "模型": ai_result.model, **ai_result.usage}
+                    _say("system", f"{ai_intake.LABELS[provider]} 已提取 {len(cand)} 项候选参数，请核对下方原文依据；缺失项不会自动补齐。")
+                else:
+                    cand = intake.parse_plate_message(msg)
+                    ss.ai_usage = None
             except intake.UnsupportedError:
                 _say("system", "当前仅支持四角等径通孔的安装底板。")
             except intake.IntakeError as e:
@@ -411,6 +435,10 @@ with tab_chat:
             for role, text in ss.chat_log[-10:]:
                 with st.chat_message("user" if role == "user" else "assistant"):
                     st.markdown(text)
+        if ss.ai_usage:
+            with st.expander("最近一次 AI 调用"):
+                st.json(ss.ai_usage)
+                st.caption("用量来自服务商返回的 token 统计；费用以服务商账单为准。本应用不自动切换或同时调用另一家服务。")
 
         if ss.draft:
             st.markdown("**待确认参数**")
@@ -445,19 +473,26 @@ with tab_chat:
                 st.caption("待补充：" + "；".join(lines))
 
             if not miss and not conflicts:
-                spec = intake.to_spec(ss.draft)
-                _m = float(ss.draft["margin"].value)
-                st.caption(f"四角各一孔，孔心到相邻两边的距离均为 {_m:g} mm。")
-                if st.button("确认参数并生成验收", type="primary",
-                             use_container_width=True, key="chat_go"):
-                    ss.confirm_snap = dict(spec)
-                    ss.chat_run = run_generate(
-                        spec, "不动它（正常出图）",
-                        extra_lines=["需求依据：" + intake.source_digest(ss.draft)],
-                    )
+                try:
+                    spec = intake.to_spec(ss.draft)
+                    Manifest.from_dict(spec)
+                except (intake.IntakeError, ManifestError) as error:
+                    st.error(f"参数检查未通过：{error}。请补充或修改需求。")
+                else:
+                    _m = float(ss.draft["margin"].value)
+                    st.caption(f"四角各一孔，孔心到相邻两边的距离均为 {_m:g} mm。")
+                    if st.button("确认参数并生成验收", type="primary",
+                                 use_container_width=True, key="chat_go"):
+                        ss.confirm_snap = dict(spec)
+                        ss.chat_run = run_generate(
+                            spec, "不动它（正常出图）",
+                            extra_lines=["需求依据：" + intake.source_digest(ss.draft)],
+                        )
 
     with col_chat_result, st.container(border=not BEFORE_DESIGN, key="df_col_chat_result"):
         if ss.chat_run:
+            if ss.confirm_snap is None:
+                st.caption("需求已更新，当前图纸对应上一次确认参数。请重新核对参数后生成。")
             render_result(ss.chat_run, "chat", allow_dxf=True)
         else:
             _placeholder("说完需求、确认参数后，图纸与验收结果出现在这里。")
