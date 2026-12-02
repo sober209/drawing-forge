@@ -13,6 +13,40 @@ ROOT = Path(__file__).resolve().parent
 PART_NAMES = {"flange": "法兰", "plate": "安装底板", "bracket": "L 形支架"}
 
 
+def showcase_enabled() -> bool:
+    return st.query_params.get("showcase") == "1"
+
+
+def _reset_appearance():
+    st.session_state.update(ui_appearance="跟随系统", ui_accent="蓝色",
+                            ui_font="标准字体", ui_size="标准", ui_solid=False)
+
+
+def _render_settings():
+    """原生侧边栏控件保存本次会话的整站外观偏好。"""
+    with st.sidebar:
+        st.header("设置")
+        st.caption("调整外观，让图纸工作更舒适。")
+        appearance = st.radio("外观模式", ["跟随系统", "浅色", "深色"], key="ui_appearance")
+        accent = st.selectbox("主题色", ["蓝色", "靛蓝", "青绿"], key="ui_accent")
+        font = st.selectbox("字体", ["标准字体", "工程字体"], key="ui_font")
+        if font == "工程字体":
+            st.caption("数字与英文使用等宽字体，中文使用内置字体。")
+        size = st.selectbox("字号", ["标准", "较大", "大"], key="ui_size")
+        solid = st.toggle("减少透明效果", key="ui_solid")
+        st.button("恢复默认外观", key="ui_reset", on_click=_reset_appearance,
+                  use_container_width=True)
+        st.divider()
+        st.caption("外观设置在本次会话中保留。")
+    return {
+        "appearance": {"跟随系统": "system", "浅色": "light", "深色": "dark"}[appearance],
+        "accent": {"蓝色": "blue", "靛蓝": "indigo", "青绿": "teal"}[accent],
+        "font": "mono" if font == "工程字体" else "standard",
+        "scale": {"标准": 1, "较大": 1.125, "大": 1.25}[size],
+        "solid": solid,
+    }
+
+
 @st.cache_resource(max_entries=2)
 def _components(version):
     css = (ROOT / "showcase.css").read_text(encoding="utf-8")
@@ -51,7 +85,8 @@ def _choose_template():
 
 def render_shell() -> bool:
     """返回是否显示原始界面。两个模式共享同一套业务控件和会话结果。"""
-    before = st.session_state.get("design_mode", "after") == "before"
+    settings = _render_settings()
+    before = showcase_enabled() and st.session_state.get("design_mode", "after") == "before"
     base_css = (ROOT / "app.css").read_text(encoding="utf-8")
     if before:
         # Keep the shell tokens, but restore the original workbench CSS exactly.
@@ -63,7 +98,7 @@ def render_shell() -> bool:
     shell, _ = _current_components()
     examples, sources = _examples()
     selected = next((key for key, name in PART_NAMES.items() if name == st.session_state.get("gen_part")), "flange")
-    shell(key="forge_shell", data={"mode": "before" if before else "after", "part": selected, "examples": examples, "sources": sources}, on_mode_change=_change_mode, on_template_change=_choose_template)
+    shell(key="forge_shell", data={"mode": "before" if before else "after", "part": selected, "examples": examples, "sources": sources, "showcase": showcase_enabled(), "settings": settings}, on_mode_change=_change_mode, on_template_change=_choose_template)
     return before
 
 

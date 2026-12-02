@@ -30,6 +30,7 @@ export default function (component) {
     layers: '<path d="m12 3 10 6-10 6L2 9zM2 13l10 6 10-6M2 17l10 6 10-6"/>',
     sparkles: '<path d="m12 3 2.7 6.3L21 12l-6.3 2.7L12 21l-2.7-6.3L3 12l6.3-2.7zM20 2v4m-2-2h4"/>',
     x: '<path d="m6 6 12 12M18 6 6 18"/>',
+    settings: '<path d="m9 3-.6 3-2 1.2-2.9-1-3 5.2L3 13v2.3l-2.5 1.6 3 5.2 2.9-1 2 1.2.6 3h6l.6-3 2-1.2 2.9 1 3-5.2L21 15.3V13l2.5-1.6-3-5.2-2.9 1-2-1.2-.6-3Z" transform="translate(2 -1) scale(.83)"/><circle cx="12" cy="12" r="3"/>',
   };
   function icon(name) {
     return `<svg class="icon" viewBox="0 0 ${name === 'forge' ? '32 32' : '24 24'}" aria-hidden="true" focusable="false">${icons[name] || icons.drawing}</svg>`;
@@ -54,6 +55,21 @@ export default function (component) {
   function syncAppearance() {
     const dark = appearance() === 'dark';
     document.documentElement.dataset.forgeTheme = dark ? 'dark' : 'light';
+    if (data.settings && data.mode !== 'before') {
+      const accents = {
+        blue: {light:['#0066cc','#0057b0'],dark:['#73b7ff','#9accff']},
+        indigo: {light:['#5146b8','#40358f'],dark:['#b6aaff','#cbbfff']},
+        teal: {light:['#08736d','#065c57'],dark:['#69d2c6','#90e4da']},
+      };
+      const pair = accents[data.settings.accent][dark ? 'dark' : 'light'];
+      document.documentElement.style.setProperty('--accent',pair[0]);
+      document.documentElement.style.setProperty('--accent-hover',pair[1]);
+      document.documentElement.style.setProperty('--focus',pair[0]);
+      document.documentElement.style.setProperty('--forge-ui-font',data.settings.font === 'mono'
+        ? 'ui-monospace,Consolas,"Forge CJK",monospace'
+        : '-apple-system,BlinkMacSystemFont,"Segoe UI","Forge CJK",sans-serif');
+      document.documentElement.style.fontSize=`calc(100% * ${data.settings.scale})`;
+    }
     const theme = $('#theme-button');
     if (theme) { theme.innerHTML = icon(dark ? 'sun' : 'moon'); theme.setAttribute('aria-label', dark ? '切换到浅色模式' : '切换到深色模式'); }
     $('#dark-switch')?.setAttribute('aria-checked', String(dark));
@@ -66,6 +82,7 @@ export default function (component) {
   }
   on(window, 'forge-appearance', syncAppearance);
   on(media, 'change', () => { if (readSetting('forge-appearance', 'system') === 'system') setAppearance('system'); });
+  if (data.settings) saveSetting('forge-appearance',data.settings.appearance);
   syncAppearance();
   function toggleTheme() { setAppearance(appearance() === 'dark' ? 'light' : 'dark'); }
   on($('#theme-button'), 'click', toggleTheme);
@@ -79,7 +96,7 @@ export default function (component) {
     $('#solid-switch')?.setAttribute('aria-checked', String(value));
     saveSetting('forge-solid', String(value));
   }
-  setSolid(readSetting('forge-solid', 'false') === 'true');
+  setSolid(data.settings ? data.settings.solid : readSetting('forge-solid', 'false') === 'true');
   on($('#solid-switch'), 'click', (event) => { setSolid(event.currentTarget.getAttribute('aria-checked') !== 'true'); complete('appearance'); });
   const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   function scrollToSection(id) {
@@ -89,6 +106,20 @@ export default function (component) {
     if (mobileMenu) { mobileMenu.hidden = true; $('#mobile-menu-button').setAttribute('aria-expanded', 'false'); }
   }
   $$('[data-scroll],[data-local]').forEach((el) => on(el, 'click', (event) => { event.preventDefault(); scrollToSection(el.dataset.scroll || el.dataset.local); }));
+  $$('[data-workflow]').forEach((el) => on(el, 'click', () => {
+    const tab=[...document.querySelectorAll('.stTabs [role="tab"]')].find((tab)=>tab.textContent.trim()===el.dataset.workflow);
+    tab?.click();
+    scrollToSection('workspace');
+  }));
+  on($('#settings-button'),'click',()=>{
+    const sidebar = document.querySelector('[data-testid="stSidebar"]');
+    if (sidebar?.dataset.collapsed === 'false') {
+      sidebar.querySelector('input,select')?.focus();
+      return;
+    }
+    const expand=document.querySelector('[data-testid="stSidebarCollapsedControl"] button, [data-testid="stExpandSidebarButton"], [data-testid="collapsedControl"] button');
+    expand?.click();
+  });
   on($('#mobile-menu-button'), 'click', () => {
     const menu = $('#mobile-menu'); menu.hidden = !menu.hidden;
     $('#mobile-menu-button').setAttribute('aria-expanded', String(!menu.hidden));
@@ -105,10 +136,11 @@ export default function (component) {
     $('#legacy-notice').hidden = !before;
     $('#compare-label').textContent = before ? '返回新设计' : '查看优化前';
     $('#compare').setAttribute('aria-pressed', String(before));
-    $('#theme-button').hidden = before;
-    $('.header-separator').hidden = before;
+    $('#compare').hidden = !data.showcase;
+    $('.header-separator').hidden = !data.showcase || before;
     // The old layout has no landing sections; keep only working destinations visible.
-    $$('[data-local],a[data-scroll="design-system"]').forEach((el) => { el.hidden = before; });
+    $$('[data-local]').forEach((el) => { el.hidden = before; });
+    $$('[data-showcase]').forEach((el) => { el.hidden = !data.showcase || (before && el.id !== 'compare'); });
     on($('#compare'), 'click', () => {
       saveSetting('forge-return', 'comparison');
       setTriggerValue('mode', before ? 'after' : 'before');

@@ -1,8 +1,8 @@
 # DrawingForge · 图纸交付前的自动校验环节
 
-## 界面演示与本地运行
+## 工作台与外观设置
 
-新增苹果风格首页与真实交互 UI Showcase，提供浅色/深色、系统外观跟随、零件卡片切换和弹窗。右上角“查看优化前”可一键恢复原工作台布局，参数与结果保留。
+首页聚焦参数确认、图纸生成和独立验收。右上角“设置”打开侧边栏，可调整浅色/深色/跟随系统、主题色、字体、字号和透明效果，偏好在本次会话中保留。原有 UI Showcase 与优化前后对比仅在 `?showcase=1` 设计预览中显示，正式首页不再展示。
 
 ```powershell
 & 'C:\Users\ASUS\AppData\Local\Programs\Python\Python312\python.exe' -m streamlit run app.py

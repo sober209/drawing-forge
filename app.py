@@ -16,7 +16,7 @@ from forge.render import build, preview
 from forge.report import build_report, sha256, RULE_VERSION
 from forge.schema import Manifest, ManifestError
 from cli import tamper, shift_holes
-from ui import render_shell, render_gallery
+from ui import render_shell, render_gallery, showcase_enabled
 
 st.set_page_config(page_title="DrawingForge · 图纸验收台", page_icon=":material/design_services:",
                    layout="wide", initial_sidebar_state="collapsed")
@@ -195,7 +195,7 @@ head_l, head_r = st.columns([5, 1], vertical_alignment="center")
 with head_l:
     st.title("图纸验收台" if BEFORE_DESIGN else "开始一张新图纸。")
     if not BEFORE_DESIGN:
-        st.markdown('<div class="df-workspace-intro">确认参数，生成图纸，再用独立读图程序检查每一处。</div>', unsafe_allow_html=True)
+        st.markdown('<div class="df-workspace-intro">选择下方功能：从参数生成图纸、验收已有 DXF，或从需求整理参数。</div>', unsafe_allow_html=True)
 with head_r:
     with st.popover("检查范围"):
         st.markdown("**支持的零件**\n\n法兰、安装底板、L 形支架展开图。")
@@ -462,7 +462,7 @@ with tab_chat:
         else:
             _placeholder("说完需求、确认参数后，图纸与验收结果出现在这里。")
 
-if not BEFORE_DESIGN:
+if showcase_enabled() and not BEFORE_DESIGN:
     render_gallery()
 
 st.divider()

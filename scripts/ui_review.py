@@ -39,7 +39,17 @@ def overflow(page):
       const elements=[...document.querySelectorAll('*')];
       for(const e of [...elements]) if(e.shadowRoot) elements.push(...e.shadowRoot.querySelectorAll('*'));
       return { viewport:innerWidth, document:document.documentElement.scrollWidth, main:main.scrollWidth,
-        offenders:elements.filter(e=>{const r=e.getBoundingClientRect();return r.width && r.left>=0 && r.right>innerWidth+2 && getComputedStyle(e).position!=='absolute'}).slice(0,8).map(e=>({tag:e.tagName,cls:e.className,right:e.getBoundingClientRect().right})) };
+        offenders:elements.filter(e=>{
+          const r=e.getBoundingClientRect();
+          if (!r.width || r.left<0 || r.right<=innerWidth+2 || getComputedStyle(e).position==='absolute') return false;
+          // A child inside a bounded code scroller can extend beyond the viewport
+          // without causing page overflow. Respect the actual clipping ancestor.
+          for(let parent=e.parentElement;parent;parent=parent.parentElement){
+            const rect=parent.getBoundingClientRect(),style=getComputedStyle(parent);
+            if(['auto','scroll','hidden','clip'].includes(style.overflowX) && rect.right<=innerWidth+2 && rect.right<r.right) return false;
+          }
+          return true;
+        }).slice(0,8).map(e=>({tag:e.tagName,cls:e.className,right:e.getBoundingClientRect().right})) };
     }""")
 
 
@@ -49,7 +59,79 @@ with sync_playwright() as p:
     page.set_default_timeout(15000)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    page.goto(sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8501", wait_until="networkidle")
+    base_url = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8501"
+    page.goto(base_url, wait_until="networkidle")
+    expect(page.locator("#hero-drawing svg")).to_be_visible()
+    expect(page.locator("#compare")).not_to_be_visible()
+    expect(page.locator("#demo-dialog")).to_have_count(0)
+    expect(page.get_by_text("简洁之下，细节俱全。", exact=True)).to_have_count(0)
+    for tab in page.get_by_role("tab").all():
+        label = tab.locator("p")
+        assert label.evaluate("e=>parseFloat(getComputedStyle(e).fontSize)") >= 18
+        assert label.evaluate("e=>parseFloat(getComputedStyle(e).fontWeight)") >= 600
+    page.locator('[data-workflow="上传 DXF 验收"]').click()
+    expect(page.get_by_role("tab", name="上传 DXF 验收", exact=True)).to_have_attribute("aria-selected", "true")
+    page.locator('[data-workflow="生成并验收"]').click()
+    expect(page.get_by_role("tab", name="生成并验收", exact=True)).to_have_attribute("aria-selected", "true")
+    page.locator("#settings-button").click()
+    sidebar = page.locator('[data-testid="stSidebar"]')
+    expect(sidebar).to_have_attribute("data-collapsed", "false")
+    settings_colors = {}
+    for mode, label in [("light", "浅色"), ("dark", "深色")]:
+        sidebar.get_by_text(label, exact=True).click()
+        expect(page.locator("html")).to_have_attribute("data-forge-theme", mode)
+        for name, value in [("蓝色", "#0066cc" if mode == "light" else "#73b7ff"),
+                            ("靛蓝", "#5146b8" if mode == "light" else "#b6aaff"),
+                            ("青绿", "#08736d" if mode == "light" else "#69d2c6")]:
+            sidebar.get_by_role("combobox", name="主题色", exact=True).click()
+            page.get_by_role("option", name=name, exact=True).click()
+            page.wait_for_function("v => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === v", arg=value)
+            tokens = page.locator("html").evaluate("e=>Object.fromEntries(['surface','accent','on-accent'].map(k=>[k,getComputedStyle(e).getPropertyValue('--'+k).trim()]))")
+            ratio = contrast(tokens['accent'], tokens['surface'])
+            button_ratio = contrast(tokens['on-accent'], tokens['accent'])
+            assert min(ratio, button_ratio) >= 4.5
+            settings_colors[f"{mode}-{name}"] = {"text":ratio,"button":button_ratio}
+    sidebar.get_by_role("combobox", name="字体", exact=True).click()
+    page.get_by_role("option", name="工程字体", exact=True).click()
+    page.wait_for_function("getComputedStyle(document.documentElement).getPropertyValue('--forge-ui-font').includes('Consolas')")
+    sidebar.get_by_role("combobox", name="字号", exact=True).click()
+    page.get_by_role("option", name="大", exact=True).click()
+    page.wait_for_function("getComputedStyle(document.documentElement).fontSize === '20px'")
+    sidebar.get_by_text("减少透明效果", exact=True).click()
+    expect(page.locator("html")).to_have_attribute("data-forge-solid", "true")
+    snap(page, "settings-desktop.png")
+    sidebar.get_by_role("button", name="恢复默认外观", exact=True).click()
+    expect(sidebar.get_by_role("combobox", name="主题色", exact=True)).to_have_value("蓝色")
+    expect(sidebar.get_by_role("combobox", name="字体", exact=True)).to_have_value("标准字体")
+    page.wait_for_function("getComputedStyle(document.documentElement).fontSize === '16px'")
+    sidebar.hover()
+    sidebar.get_by_role("button", name="Collapse sidebar", exact=True).click()
+    expect(sidebar).to_have_attribute("data-collapsed", "true")
+    snap(page, "product-desktop.png", "#hero-heading")
+
+    product_mobile = browser.new_page(viewport={"width":390,"height":844}, is_mobile=True, has_touch=True, reduced_motion="reduce")
+    product_mobile.goto(base_url, wait_until="networkidle")
+    product_mobile.locator("#settings-button").click()
+    mobile_side = product_mobile.locator('[data-testid="stSidebar"]')
+    expect(mobile_side).to_have_attribute("data-collapsed", "false")
+    mobile_side.get_by_text("深色", exact=True).click()
+    expect(product_mobile.locator("html")).to_have_attribute("data-forge-theme", "dark")
+    snap(product_mobile, "settings-mobile.png")
+    mobile_side.get_by_role("button", name="Collapse sidebar", exact=True).click()
+    expect(mobile_side).to_have_attribute("data-collapsed", "true")
+    expect(product_mobile.locator("#demo-dialog")).to_have_count(0)
+    for name, filename in [("生成并验收", "product-generate-mobile.png"), ("上传 DXF 验收", "product-upload-mobile.png"), ("需求与参数表", "product-intake-mobile.png")]:
+        product_mobile.get_by_role("tab", name=name, exact=True).click()
+        assert product_mobile.get_by_role("tab", name=name, exact=True).locator("p").evaluate("e=>parseFloat(getComputedStyle(e).fontSize)") >= 16
+        snap(product_mobile, filename, "#workspace")
+    product_responsive = {"390": overflow(product_mobile)}
+    product_mobile.set_viewport_size({"width":320,"height":844})
+    product_responsive["320"] = overflow(product_mobile)
+    product_mobile.close()
+    print("正式页面已移除组件展示；设置侧边栏、六组配色、字体、字号、手机开关与业务入口检查通过。", flush=True)
+
+    # Explicit developer preview keeps the original interactive showcase for design review.
+    page.goto(base_url.rstrip("/") + "/?showcase=1", wait_until="networkidle")
     expect(page.locator("#hero-drawing svg")).to_be_visible()
     snap(page, "after-desktop.png")
     print("首页已打开，开始检查组件。", flush=True)
@@ -135,7 +217,7 @@ with sync_playwright() as p:
     page.get_by_role("tab", name="生成并验收", exact=True).click()
     snap(page, "tab-generate.png", "#workspace")
     expect(page.locator('[data-testid="stCaptionContainer"]').first).to_have_css('opacity', '1')
-    page.get_by_role("button", name="生成并验收", exact=True).click()
+    page.locator('[role="tabpanel"]:visible').get_by_role("button", name="生成并验收", exact=True).click()
     expect(page.get_by_text("本次检查全部通过", exact=False)).to_be_visible(timeout=30000)
     with page.expect_download() as download:
         page.get_by_role("button", name="下载 DXF", exact=True).click()
@@ -211,10 +293,10 @@ with sync_playwright() as p:
     compact["390-text-200-percent"] = overflow(mobile)
     snap(mobile, "mobile-text-200-percent.png", "#lab-heading")
     assert not errors, errors
-    for width, record in compact.items():
+    for width, record in {**compact, **{f"product-{k}":v for k,v in product_responsive.items()}}.items():
         assert record["main"] <= record["viewport"]+2, (width, record)
         assert not record["offenders"], (width, record)
-    report = {"javascript_errors": errors, "contrast": colors, "responsive": compact, "screenshots": sorted(x.name for x in OUT.glob('*.png'))}
+    report = {"javascript_errors": errors, "contrast": colors, "responsive": compact, "settings_contrast": settings_colors, "product_responsive": product_responsive, "screenshots": sorted(x.name for x in OUT.glob('*.png'))}
     (OUT / "review-results.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
     browser.close()
