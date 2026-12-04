@@ -1,18 +1,22 @@
-﻿"""OQA 路 鍑哄浘鍚庣殑鐙珛楠屾敹銆?
+"""OQA · 出图后的独立验收。
 
-鎬濊矾鏉ヨ嚜 OmniCAD 鐨?evidence-driven OQA锛屼絾鏈変竴澶勪笉鍚岋細
-瀹冪殑楠屾敹鍜屽浘鍏冪敓鎴愬湪鍚屼竴涓寘閲岋紝鎴戜滑鍧氭寔**璇诲浘浠ｇ爜鐙珛**鈥斺€?
-鍥犱负"鑷繁鐢荤殑鍥捐嚜宸辫瀵?涓嶇畻璇佹嵁銆?
+思路来自 OmniCAD 的 evidence-driven OQA，但有一处不同：
+它的验收和图元生成在同一个包里，我们坚持**读图代码独立**——
+因为"自己画的图自己说对"不算证据。
 
-纭敊璇笉鍙楂樺垎鎶垫秷锛氫换浣曚竴鏉?FAIL锛岃繖寮犲浘灏变笉璇ヨ繘杞﹂棿銆?
+硬错误不可被高分抵消：任何一条 FAIL，这张图就不该进车间。
 
-v2 淇锛堜緷鎹?codex 璇勫锛夛細
-  1. 娉曞叞涓嶅啀"鍙栧瓟寰勫钩鍧?鈥斺€旈€愬瓟姣斿锛屆?0/脴14 娣疯浼氱珛鍒绘毚闇诧紱
-  2. PCD 浠?*澶栧渾鍦嗗績**涓哄熀鍑嗭紝鏁寸粍瀛斿钩绉昏兘琚煡鍑烘潵锛堟棫鐗堢敤瀛旂兢鑷韩涓績锛屾亽绛変簬 0 鍋忓樊锛夛紱
-  3. 琛ュ悓蹇冨害銆佸潎甯冭搴︺€侀噸澶嶅瓟锛?
-  4. 鏉垮帤鏀逛负绮剧‘鍖归厤銆屾澘鍘?6銆嶏紝涓嶅啀鐢?"6" 鍋氬瓙涓叉悳绱紱
-  5. 鏁伴噺鐪熺殑姣斿锛岀己璇佹嵁绠楀け璐ヨ€屼笉鏄烦杩囷紱
-  6. 鏀灦琛ヨ疆寤撳瓨鍦ㄦ€т笌"瀛旀槸鍚﹁惤鍦?L 褰㈡潗鏂欏唴"銆?
+v2 修订（依据 codex 评审）：
+  1. 法兰不再"取孔径平均"——逐孔比对，Ø10/Ø14 混装会立刻暴露；
+  2. PCD 以**外圆圆心**为基准，整组孔平移能被查出来（旧版用孔群自身中心，恒等于 0 偏差）；
+  3. 补同心度、均布角度、重复孔；
+  4. 板厚改为精确匹配「板厚 6」，不再用 "6" 做子串搜索；
+  5. 数量真的比对，缺证据算失败而不是跳过；
+  6. 支架补轮廓存在性与"孔是否落在 L 形材料内"。
+
+v3 修订（2026-12-05）：
+  7. 尺寸容差不再硬编码：技术要求标了 GB/T 1804-f/m/c/v 时按表取值，
+     未标注时回退 TOL/TOL_POS 程序默认值，并把依据写进报告的 tolerance_source。
 """
 from __future__ import annotations
 
@@ -22,12 +26,11 @@ import math
 
 from .extract import Facts, _parse_title_block
 from .schema import Manifest
-from .tolerance import linear_tolerance, describe
-from .tolerance import linear_tolerance, describe
+from .tolerance import linear_tolerance
 
-TOL = 0.5          # mm锛屽浘绾歌〃杈剧殑绮惧害瓒冲锛涜繖鏄?鍙京鎶ょ殑瀹瑰樊"
-TOL_POS = 1.0      # mm锛屽瓟浣嶅宸?
-TOL_ANGLE_DEG = 0.5  # ????????GB/T 1804 ????????
+TOL = 0.5          # mm，程序默认容差（图纸未注明公差等级时的兜底）
+TOL_POS = 1.0      # mm，孔位容差兜底
+TOL_ANGLE_DEG = 0.5
 
 
 @dataclass
@@ -36,24 +39,22 @@ class Check:
     expected: str
     actual: str
     ok: bool
-    severity: str = "hard"     # hard = 涓嶈繘杞﹂棿锛泂oft = 鎻愰啋
+    severity: str = "hard"     # hard = 不进车间；soft = 提醒
 
     def as_dict(self) -> dict:
-        return {"妫€鏌ラ」": self.name, "瑕佹眰": self.expected,
-                "瀹炴祴": self.actual, "缁撴灉": "閫氳繃" if self.ok else "涓嶉€氳繃",
-                "绾у埆": "纭€? if self.severity == "hard" else "鎻愮ず"}
+        return {"检查项": self.name, "要求": self.expected,
+                "实测": self.actual, "结果": "通过" if self.ok else "不通过",
+                "级别": "硬性" if self.severity == "hard" else "提示"}
 
 
 def _near(a: float, b: float, tol: float = TOL) -> bool:
     return abs(a - b) <= tol
 
-def _tol(f: Facts, size: float, fallback: float) -> float:
-    return linear_tolerance(f.tol_grade, size) or fallback
 
-
-def _tol(f: Facts, size: float, fallback: float) -> float:
-    value = linear_tolerance(f.tol_grade, size)
-    return value if value is not None else fallback
+def _tol(f: Facts, size_mm: float, fallback: float) -> float:
+    """图纸标注了 GB/T 1804 等级就按表取 ±，否则用程序兜底。"""
+    v = linear_tolerance(f.tol_grade, size_mm)
+    return fallback if v is None else v
 
 
 def _outline_bbox(f: Facts):
@@ -71,11 +72,11 @@ def _outline_bbox(f: Facts):
 
 
 def _hole_centers(f: Facts) -> list[tuple[float, float, float]]:
-    """瀛旂殑鍦嗗績锛?*褰掍竴鍖栧埌杞粨涓績**銆?
+    """孔的圆心，**归一化到轮廓中心**。
 
-    鍥惧湪 A3 鍥惧箙閲屾槸灞呬腑鎽嗘斁鐨勶紝鍧愭爣宸茬粡涓嶆槸浠ラ浂浠朵腑蹇冧负鍘熺偣锛?
-    澶栭儴涓婁紶鐨?DXF 鏇存槸闅忎究鏀惧湪鍝€傛墍浠ヤ綅缃被妫€鏌ュ繀椤讳笌缁濆鍧愭爣鏃犲叧锛?
-    鍙窡"瀛旂浉瀵硅疆寤撲腑蹇冨湪鍝?鏈夊叧銆?
+    图在 A3 图幅里是居中摆放的，坐标已经不是以零件中心为原点；
+    外部上传的 DXF 更是随便放在哪。所以位置类检查必须与绝对坐标无关，
+    只跟"孔相对轮廓中心在哪"有关。
     """
     bb = _outline_bbox(f)
     cx = (bb[0] + bb[2]) / 2 if bb else 0.0
@@ -84,10 +85,10 @@ def _hole_centers(f: Facts) -> list[tuple[float, float, float]]:
 
 
 def _title(f: Facts) -> dict[str, str]:
-    """鏍囬鏍忔槸銆屽乏鏍囩 + 鍚屽熀绾块潬鍙崇殑鍊笺€嶃€?
+    """标题栏是「左标签 + 同基线靠右的值」。
 
-    鏃у疄鐜版寜"鍑虹幇椤哄簭鍙栦笅涓€涓枃瀛?閰嶅锛屾爣棰樻爮涓€鍔犲瓧娈碉紙璁捐/鏍″/瀹℃牳/鐗堟湰锛?
-    灏变細閰嶉敊銆傛敼鎴愮┖闂撮厤瀵癸細鍚屼竴涓?y 琛屻€佷綅浜庢爣绛惧彸渚с€亁 鏈€杩戠殑閭ｆ潯銆?
+    旧实现按"出现顺序取下一个文字"配对，标题栏一加字段（设计/校对/审核/版本）
+    就会配错。改成空间配对：同一个 y 行、位于标签右侧、x 最近的那条。
     """
     return _parse_title_block(f.texts)
 
@@ -98,29 +99,29 @@ def audit(m: Manifest, f: Facts) -> list[Check]:
     texts = [t["content"].strip() for t in f.texts]
     holes = _hole_centers(f)
 
-    # ---------- 閫氱敤锛氭爣棰樻爮 ----------
-    if "闆朵欢鍚嶇О" in title:
-        checks.append(Check("闆朵欢鍚嶇О", m.name, title["闆朵欢鍚嶇О"],
-                            m.name in title["闆朵欢鍚嶇О"] or title["闆朵欢鍚嶇О"] in m.name))
+    # ---------- 通用：标题栏 ----------
+    if "零件名称" in title:
+        checks.append(Check("零件名称", m.name, title["零件名称"],
+                            m.name in title["零件名称"] or title["零件名称"] in m.name))
     else:
-        checks.append(Check("闆朵欢鍚嶇О", m.name, "鏍囬鏍忔湭鎵惧埌", False))
+        checks.append(Check("零件名称", m.name, "标题栏未找到", False))
 
-    if "鏉愭枡" in title:
-        checks.append(Check("鏉愭枡", m.material, title["鏉愭枡"],
-                            m.material.lower() in title["鏉愭枡"].lower()))
+    if "材料" in title:
+        checks.append(Check("材料", m.material, title["材料"],
+                            m.material.lower() in title["材料"].lower()))
     else:
-        checks.append(Check("鏉愭枡", m.material, "鏍囬鏍忔湭鎵惧埌", False))
+        checks.append(Check("材料", m.material, "标题栏未找到", False))
 
-    if "鏁伴噺" in title:
+    if "数量" in title:
         try:
-            act_qty = int(float(title["鏁伴噺"]))
-            checks.append(Check("鏁伴噺", str(m.qty), str(act_qty), act_qty == m.qty))
+            act_qty = int(float(title["数量"]))
+            checks.append(Check("数量", str(m.qty), str(act_qty), act_qty == m.qty))
         except ValueError:
-            checks.append(Check("鏁伴噺", str(m.qty), title["鏁伴噺"], False))
+            checks.append(Check("数量", str(m.qty), title["数量"], False))
     else:
-        checks.append(Check("鏁伴噺", str(m.qty), "鏍囬鏍忔湭鎵惧埌", False))
+        checks.append(Check("数量", str(m.qty), "标题栏未找到", False))
 
-    # ---------- 鍒嗛浂浠舵牳瀵?----------
+    # ---------- 分零件核对 ----------
     if m.part == "plate":
         checks += _audit_plate(m, f, holes, texts)
     elif m.part == "flange":
@@ -128,9 +129,9 @@ def audit(m: Manifest, f: Facts) -> list[Check]:
     else:
         checks += _audit_bracket(m, f, holes)
 
-    # ---------- 鍥剧焊鍗敓 ----------
+    # ---------- 图纸卫生 ----------
     stray = [t for t in f.texts if t["layer"].upper() == "0"]
-    checks.append(Check("鍥惧厓褰掑眰", "鏃犳父绂诲湪 0 灞傜殑鏂囧瓧", f"{len(stray)} 鏉?,
+    checks.append(Check("图元归层", "无游离在 0 层的文字", f"{len(stray)} 条",
                         len(stray) == 0, "soft"))
     return checks
 
@@ -141,27 +142,30 @@ def _audit_plate(m: Manifest, f: Facts, holes, texts) -> list[Check]:
     bb = _outline_bbox(f)
     if bb:
         w, h = bb[2] - bb[0], bb[3] - bb[1]
-        out.append(Check("鏉块暱", f"{m.length:g}", f"{w:.2f}", _near(w, m.length, _tol(f, m.length, TOL))))
-        out.append(Check("鏉垮", f"{m.width:g}", f"{h:.2f}", _near(h, m.width, _tol(f, m.width, TOL))))
+        out.append(Check("板长", f"{m.length:g}", f"{w:.2f}",
+                         _near(w, m.length, _tol(f, m.length, TOL))))
+        out.append(Check("板宽", f"{m.width:g}", f"{h:.2f}",
+                         _near(h, m.width, _tol(f, m.width, TOL))))
     else:
-        out.append(Check("澶栧舰杞粨", "鐭╁舰", "鏈壘鍒?OUTLINE 鍥惧眰鍥惧厓", False))
+        out.append(Check("外形轮廓", "矩形", "未找到 OUTLINE 图层图元", False))
 
-    out.append(Check("瀛旀暟", str(len(m.holes)), str(len(holes)),
+    out.append(Check("孔数", str(len(m.holes)), str(len(holes)),
                      len(holes) == len(m.holes)))
 
     exp_d = sorted({round(h.d, 2) for h in m.holes})
     act_d = sorted({round(x[2], 2) for x in holes})
-    out.append(Check("瀛斿緞", " / ".join(f"脴{d:g}" for d in exp_d),
-                     " / ".join(f"脴{d:g}" for d in act_d), exp_d == act_d))
+    out.append(Check("孔径", " / ".join(f"Ø{d:g}" for d in exp_d),
+                     " / ".join(f"Ø{d:g}" for d in act_d), exp_d == act_d))
 
     missing = [f"({h.x:g},{h.y:g})" for h in m.holes
-               if not any(_near(h.x, x, TOL_POS) and _near(h.y, y, TOL_POS) for x, y, _ in holes)]
-    out.append(Check("瀛斾綅", f"{len(m.holes)} 涓綅缃?,
-                     "鍏ㄩ儴鍛戒腑" if not missing else "缂哄け " + " ".join(missing), not missing))
+               if not any(_near(h.x, x, _tol(f, h.x, TOL_POS))
+                          and _near(h.y, y, _tol(f, h.y, TOL_POS)) for x, y, _ in holes)]
+    out.append(Check("孔位", f"{len(m.holes)} 个位置",
+                     "全部命中" if not missing else "缺失 " + " ".join(missing), not missing))
 
-    # 鏉垮帤锛氱簿纭尮閰嶃€屾澘鍘?6銆嶏紝涓嶇敤瀛愪覆
-    thick_ok = any(t in (f"鏉垮帤 {m.thickness:g}", f"鍘氬害 {m.thickness:g}") for t in texts)
-    out.append(Check("鏉垮帤鏍囨敞", f"鏉垮帤 {m.thickness:g}", "宸叉爣娉? if thick_ok else "缂哄け",
+    # 板厚：精确匹配「板厚 6」，不用子串
+    thick_ok = any(t in (f"板厚 {m.thickness:g}", f"厚度 {m.thickness:g}") for t in texts)
+    out.append(Check("板厚标注", f"板厚 {m.thickness:g}", "已标注" if thick_ok else "缺失",
                      thick_ok, "soft"))
     return out
 
@@ -171,58 +175,59 @@ def _audit_flange(m: Manifest, f: Facts, holes) -> list[Check]:
     out: list[Check] = []
     oc = f.outline_circles()
     if len(oc) < 2:
-        out.append(Check("娉曞叞杞粨", "澶栧渾 + 鍐呭瓟", f"鍙壘鍒?{len(oc)} 涓疆寤撳渾", False))
+        out.append(Check("法兰轮廓", "外圆 + 内孔", f"只找到 {len(oc)} 个轮廓圆", False))
         return out
 
     outer = max(oc, key=lambda c: c["r"])
     inner = min(oc, key=lambda c: c["r"])
-    out.append(Check("澶栧緞", f"脴{m.od:g}", f"脴{outer['r'] * 2:.2f}",
+    out.append(Check("外径", f"Ø{m.od:g}", f"Ø{outer['r'] * 2:.2f}",
                      _near(outer["r"] * 2, m.od, _tol(f, m.od, TOL))))
-    out.append(Check("鍐呭瓟", f"脴{m.id:g}", f"脴{inner['r'] * 2:.2f}",
+    out.append(Check("内孔", f"Ø{m.id:g}", f"Ø{inner['r'] * 2:.2f}",
                      _near(inner["r"] * 2, m.id, _tol(f, m.id, TOL))))
 
-    # 鍚屽績搴?
+    # 同心度
     center_off = math.hypot(outer["x"] - inner["x"], outer["y"] - inner["y"])
-    out.append(Check("鍐呭鍦嗗悓蹇?, "0锛堝悓涓€鍦嗗績锛?, f"{center_off:.2f} mm",
-                     center_off <= _tol(f, m.od, TOL)))
+    out.append(Check("内外圆同心", "0（同一圆心）", f"{center_off:.2f} mm",
+                     center_off <= TOL))
 
-    out.append(Check("铻烘爴瀛旀暟", str(m.hole_n), str(len(holes)),
+    out.append(Check("螺栓孔数", str(m.hole_n), str(len(holes)),
                      len(holes) == m.hole_n))
     if not holes:
         return out
 
-    # 閫愬瓟鐩村緞锛氫笉鍐嶅彇骞冲潎
-    bad_d = [f"({x:.0f},{y:.0f})脴{d:g}" for x, y, d in holes if not _near(d, m.hole_d, _tol(f, m.hole_d, TOL))]
-    out.append(Check("铻烘爴瀛斿緞", f"脴{m.hole_d:g}",
-                     "鍏ㄩ儴涓€鑷? if not bad_d else "寮傚父 " + " ".join(bad_d), not bad_d))
+    # 逐孔直径：不再取平均
+    bad_d = [f"({x:.0f},{y:.0f})Ø{d:g}" for x, y, d in holes
+             if not _near(d, m.hole_d, _tol(f, m.hole_d, TOL))]
+    out.append(Check("螺栓孔径", f"Ø{m.hole_d:g}",
+                     "全部一致" if not bad_d else "异常 " + " ".join(bad_d), not bad_d))
 
-    # 閫愬瓟鍗婂緞锛氫互**杞粨涓績**锛坔oles 宸插綊涓€鍖栧埌 0,0锛変负鍩哄噯锛屾暣缁勫钩绉讳細琚姄鍒?
+    # 逐孔半径：以**轮廓中心**（holes 已归一化到 0,0）为基准，整组平移会被抓到
     radii = [math.hypot(x, y) for x, y, _ in holes]
     worst_i = max(range(len(radii)), key=lambda i: abs(radii[i] - m.pcd / 2))
     worst = radii[worst_i]
     wx, wy, _ = holes[worst_i]
     out.append(Check(
-        "鍒嗗竷鍦?PCD", f"{m.pcd:g}锛堝崐寰?{m.pcd / 2:g}锛?,
-        f"鏈€宸瓟 ({wx:.1f},{wy:.1f}) 鍗婂緞 {worst:.2f}",
-        _near(worst, m.pcd / 2, _tol(f, m.pcd, TOL))))
+        "分布圆 PCD", f"{m.pcd:g}（半径 {m.pcd / 2:g}）",
+        f"最差孔 ({wx:.1f},{wy:.1f}) 半径 {worst:.2f}",
+        _near(worst, m.pcd / 2, _tol(f, m.pcd / 2, TOL))))
 
-    # 鍧囧竷瑙掑害
+    # 均布角度
     if m.hole_n >= 3 and len(holes) >= 3:
         angles = sorted(math.degrees(math.atan2(y, x)) % 360
                         for x, y, _ in holes)
         gaps = [(angles[(i + 1) % len(angles)] - angles[i]) % 360 for i in range(len(angles))]
         step = 360.0 / m.hole_n
         bad_gap = max(abs(g - step) for g in gaps)
-        out.append(Check("瀛斿潎甯?, f"闂撮殧 {step:.1f}掳", f"鏈€澶у亸宸?{bad_gap:.2f}掳",
+        out.append(Check("孔均布", f"间隔 {step:.1f}°", f"最大偏差 {bad_gap:.2f}°",
                          bad_gap <= TOL_ANGLE_DEG, "soft"))
 
-    # 閲嶅瀛?
+    # 重复孔
     dup = []
     for i in range(len(holes)):
         for j in range(i + 1, len(holes)):
             if math.hypot(holes[i][0] - holes[j][0], holes[i][1] - holes[j][1]) < m.hole_d / 2:
                 dup.append(f"{i + 1}/{j + 1}")
-    out.append(Check("閲嶅瀛?, "鏃?, "鏃? if not dup else "閲嶅 " + " ".join(dup), not dup))
+    out.append(Check("重复孔", "无", "无" if not dup else "重复 " + " ".join(dup), not dup))
     return out
 
 
@@ -231,19 +236,21 @@ def _audit_bracket(m: Manifest, f: Facts, holes) -> list[Check]:
     out: list[Check] = []
     bb = _outline_bbox(f)
     if not bb:
-        out.append(Check("鏀灦杞粨", "L 褰㈠睍寮€鍥?, "鏈壘鍒?OUTLINE 鍥惧眰鍥惧厓", False))
+        out.append(Check("支架轮廓", "L 形展开图", "未找到 OUTLINE 图层图元", False))
     else:
         w, h = bb[2] - bb[0], bb[3] - bb[1]
-        out.append(Check("鏀灦闀?, f"{m.length:g}", f"{w:.2f}", _near(w, m.length, _tol(f, m.length, TOL))))
-        out.append(Check("鏀灦瀹?, f"{m.width:g}", f"{h:.2f}", _near(h, m.width, _tol(f, m.width, TOL))))
+        out.append(Check("支架长", f"{m.length:g}", f"{w:.2f}",
+                         _near(w, m.length, _tol(f, m.length, TOL))))
+        out.append(Check("支架宽", f"{m.width:g}", f"{h:.2f}",
+                         _near(h, m.width, _tol(f, m.width, TOL))))
 
-    out.append(Check("瀛旀暟", str(len(m.holes)), str(len(holes)),
+    out.append(Check("孔数", str(len(m.holes)), str(len(holes)),
                      len(holes) == len(m.holes)))
 
-    # 瀛斿繀椤昏惤鍦?L 褰㈡潗鏂欏唴锛堢敤 manifest 鐨勫嚑浣曪紝妫€鏌?鍥剧焊鏈韩鍚堜笉鍚堢悊"锛?
+    # 孔必须落在 L 形材料内（用 manifest 的几何，检查"图纸本身合不合理"）
     outside = [f"({x:.0f},{y:.0f})" for x, y, _ in holes if not m._inside(x, y, pad=0.0)]
-    out.append(Check("瀛斿湪鏉愭枡鍐?, "鍏ㄩ儴钀藉湪 L 褰㈣吙鍐?,
-                     "鍏ㄩ儴鍦ㄥ唴" if not outside else "鎮┖ " + " ".join(outside), not outside))
+    out.append(Check("孔在材料内", "全部落在 L 形腿内",
+                     "全部在内" if not outside else "悬空 " + " ".join(outside), not outside))
     return out
 
 
@@ -252,15 +259,16 @@ def summary(checks: list[Check], facts: Facts | None = None) -> dict:
     failed = [c for c in checks if not c.ok]
     hard_failed = [c for c in hard if not c.ok]
     score = 100.0 if not checks else round(100.0 * sum(c.ok for c in checks) / len(checks), 1)
+    tol_src = facts.tol_grade_source if facts is not None and facts.tol_grade_source else "程序默认 ±0.5mm（图纸未注明公差等级）"
     return {
-        "妫€鏌ラ」": len(checks),
-        "閫氳繃": len(checks) - len(failed),
-        "涓嶉€氳繃": len(failed),
-        "纭€ч敊璇?: len(hard_failed),
-        "寰楀垎": score,
-        "缁撹": ("妫€鏌ユ湭閫氳繃锛堝瓨鍦ㄧ‖鎬ч敊璇級" if hard_failed
-                 else "瀛樺湪鎻愮ず锛屾湭鍙戠幇纭€ч敊璇? if failed
-                 else "鏈妫€鏌ュ叏閮ㄩ€氳繃"),
-        "鏈鐩栭」": "鍑稿彴/鍊掕/鍏樊/琛ㄩ潰绮楃硻搴?涓夌淮瑁呴厤鈥斺€斿綋鍓嶇増鏈笉鏀寔锛屾姤鍛婁腑涓嶅緱瑙嗕负宸查獙鏀?,
+        "检查项": len(checks),
+        "通过": len(checks) - len(failed),
+        "不通过": len(failed),
+        "硬性错误": len(hard_failed),
+        "得分": score,
+        "结论": ("检查未通过（存在硬性错误）" if hard_failed
+                 else "存在提示，未发现硬性错误" if failed
+                 else "本次检查全部通过"),
+        "tolerance_source": tol_src,
+        "未覆盖项": "凸台/倒角/形位公差/表面粗糙度/三维装配——当前版本不支持，报告中不得视为已验收",
     }
-
