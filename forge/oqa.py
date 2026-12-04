@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from statistics import mean
 import math
 
-from .extract import Facts
+from .extract import Facts, _parse_title_block
 from .schema import Manifest
 
 TOL = 0.5          # mm，图纸表达的精度足够；这是"可辩护的容差"
@@ -79,17 +79,7 @@ def _title(f: Facts) -> dict[str, str]:
     旧实现按"出现顺序取下一个文字"配对，标题栏一加字段（设计/校对/审核/版本）
     就会配错。改成空间配对：同一个 y 行、位于标签右侧、x 最近的那条。
     """
-    title: dict[str, str] = {}
-    labels = ("零件名称", "材料", "数量", "比例", "图号", "版本", "日期", "单位")
-    for t in f.texts:
-        content = t["content"].strip()
-        if content in labels and content not in title:
-            right = [u for u in f.texts
-                     if abs(u["y"] - t["y"]) < 1.0 and u["x"] > t["x"]
-                     and u["content"].strip() not in labels]
-            if right:
-                title[content] = min(right, key=lambda u: u["x"])["content"].strip()
-    return title
+    return _parse_title_block(f.texts)
 
 
 def audit(m: Manifest, f: Facts) -> list[Check]:
