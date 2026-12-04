@@ -47,7 +47,7 @@ class RegressionTests(unittest.TestCase):
                     0,
                     [check.as_dict() for check in checks if not check.ok],
                 )
-                self.assertEqual(summary(checks)["结论"], "可交付")
+                self.assertEqual(summary(checks)["结论"], "本次检查全部通过")
 
     def test_deleted_hole_fails_bolt_count_and_delivery(self):
         manifest, dxf = self.build_example("flange_160.json")
@@ -57,7 +57,14 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(len(facts.hole_circles()), manifest.hole_n - 1)
         checks = audit(manifest, facts)
         self.assert_check_failed(checks, "螺栓孔数")
-        self.assertEqual(summary(checks)["结论"], "不可交付（存在硬性错误）")
+        self.assertEqual(summary(checks)["结论"], "检查未通过（存在硬性错误）")
+
+    def test_audit_only_without_manifest_reads_structure(self):
+        """外部图纸只读模式：不给 manifest 也能读结构，且不冒充尺寸判定。"""
+        _manifest, dxf = self.build_example("flange_160.json")
+        rc = cli.main(["--audit-only", "--dxf", str(dxf), "--out", str(self.workdir)])
+        self.assertEqual(rc, 0)
+        self.assertTrue((self.workdir / "flange_160.read-report.json").exists())
 
     def test_shifted_hole_group_fails_pcd(self):
         manifest, dxf = self.build_example("flange_160.json")

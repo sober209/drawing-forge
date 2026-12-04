@@ -248,6 +248,8 @@ def summary(checks: list[Check]) -> dict:
         "不通过": len(failed),
         "硬性错误": len(hard_failed),
         "得分": score,
-        "结论": "可交付" if not hard_failed else "不可交付（存在硬性错误）",
+        "结论": ("检查未通过（存在硬性错误）" if hard_failed
+                 else "存在提示，未发现硬性错误" if failed
+                 else "本次检查全部通过"),
         "未覆盖项": "凸台/倒角/公差/表面粗糙度/三维装配——当前版本不支持，报告中不得视为已验收",
     }
