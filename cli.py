@@ -15,6 +15,11 @@ import json
 import sys
 from pathlib import Path
 
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except AttributeError:
+    pass
+
 import ezdxf
 
 from forge.extract import extract, bom, to_markdown

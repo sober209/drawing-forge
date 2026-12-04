@@ -15,6 +15,7 @@ from collections import Counter
 import ezdxf
 
 from .oqa import Check
+from .extract import _inline_title
 
 _UNIT_NAMES = {0: "未指定", 1: "英寸", 2: "英尺", 4: "毫米", 5: "厘米", 6: "米"}
 
@@ -37,6 +38,13 @@ def _title_fields(doc) -> dict[str, str]:
             if t == lab and i + 1 < len(texts):
                 found[lab] = texts[i + 1]
                 break
+    # Many exported drawings store the label and value in one TEXT entity,
+    # e.g. “产品：副仪表板总成” or “材料：Q235B”, and may use a localized
+    # title-block layer instead of TITLE.
+    for content in texts:
+        inline = _inline_title(content)
+        if inline:
+            found.setdefault(*inline)
     return found
 
 
@@ -106,13 +114,13 @@ def inspect(dxf_path) -> list[Check]:
                      "有" if (has_dim_layer or has_dim_ent) else "未见标注",
                      has_dim_layer or has_dim_ent, "soft"))
 
-    # 8) 图框与标题栏
-    has_title = any(e.dxf.get("layer", "").upper() == "TITLE" for e in ents)
+    # 8) 图框与标题栏；外部图纸可能使用本地化图层名，字段本身更可靠。
+    fields = _title_fields(doc)
+    has_title = any(e.dxf.get("layer", "").upper() == "TITLE" for e in ents) or bool(fields)
     out.append(Check("图框与标题栏", "存在 TITLE 层图框", "有" if has_title else "未见图框",
                      has_title, "soft"))
 
     # 9) 标题栏字段完整性
-    fields = _title_fields(doc)
     missing = [k for k in ("零件名称", "材料", "数量", "比例", "图号") if k not in fields]
     out.append(Check("标题栏字段", "零件名称/材料/数量/比例/图号 齐全",
                      "齐全" if not missing else "缺 " + "、".join(missing),

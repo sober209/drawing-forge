@@ -37,6 +37,28 @@ def verdict_text(s):
     return "pass", f"本次检查全部通过，共 {s['检查项']} 项", "范围见右上角「检查范围」"
 
 
+def external_read_report(filename: str, facts, bom_rows: list[dict], general_checks: list) -> str:
+    """外部图纸只读报告：读取结果不冒充尺寸验收。"""
+    lines = [f"# 外部图纸读取报告 · {filename}", "", "## 读取分级", "",
+             f"- Level {facts.read_level}：图层、图元、单位、标题栏与块属性已读取。",
+             f"- 单位：{facts.unit_name}（INSUNITS={facts.insunits}）。"
+             + ("单位未知，请确认，未默认按毫米解释。" if not facts.insunits else ""),
+             f"- 图元统计：{facts.counts}。",
+             f"- 尺寸判定状态：{facts.assessment_reason()}。"]
+    if facts.title:
+        lines += ["", "## 标题栏", "", "| 字段 | 读取值 |", "|---|---|"]
+        lines += [f"| {k} | {v} |" for k, v in facts.title.items()]
+    if bom_rows:
+        cols = list(bom_rows[0])
+        lines += ["", f"## BOM（{len(bom_rows)} 行）", "", "| " + " | ".join(cols) + " |",
+                  "|" + "|".join(["---"] * len(cols)) + "|"]
+        lines += ["| " + " | ".join(str(row.get(c, "")) for c in cols) + " |" for row in bom_rows]
+    lines += ["", "## 通用检查提示", "", "| 检查项 | 实测 | 结果 |", "|---|---|---|"]
+    lines += [f"| {c.name} | {c.actual} | {'通过' if c.ok else '提示'} |" for c in general_checks]
+    lines += ["", "> 本报告只说明读取结果；未建立尺寸验收依据，不输出尺寸通过/不通过结论。"]
+    return "\n".join(lines)
+
+
 def param_form(default_part: str = "法兰", prefix: str = "p", ask_first: bool = False):
     parts = ["法兰", "安装底板", "L 形支架"]
     if ask_first:
@@ -206,8 +228,9 @@ with head_r:
                     "以及同心度、均布、孔是否落在材料内等几何关系。")
         st.markdown("**未覆盖**\n\n凸台、倒角、制造公差、表面粗糙度、热处理、焊接符号、"
                     "三维装配与干涉。")
-        st.markdown("**文件要求**\n\n读取 DXF 模型空间。尺寸验收依赖 OUTLINE、HOLE 图层"
-                    "与可识别的标题栏；不支持外部参照和图纸空间布局。")
+        st.markdown("**文件读取**\n\n外部 DXF 先做 Level 0/1 通用读取，可识别单位、标题栏、块属性与 BOM；"
+                    "只有识别到单一零件轮廓和孔几何、并填写验收依据后，才进入尺寸验收。")
+        st.markdown("**边界**\n\n不支持外部参照、图纸空间布局和三维实体尺寸验收。")
 
 tab_gen, tab_upload, tab_chat = st.tabs(["生成并验收", "上传 DXF 验收", "需求与参数表"])
 
@@ -292,6 +315,24 @@ with tab_upload:
                     p.write_bytes(data)
                     gchk = general.inspect(p)
                     gs = general.summary(gchk)
+                    facts_read = extract(p)
+                    bom_read = bom(facts_read, p)
+                    if facts_read.read_level < 2:
+                        st.info(f"已完成 Level {facts_read.read_level} 读取：识别到 {len(bom_read)} 行 BOM、{len(facts_read.title)} 个标题栏字段。"
+                                "本图属于外部装配/多零件格式，当前不做尺寸判定。")
+                        with st.expander(f"读取结果（Level {facts_read.read_level}）", expanded=True):
+                            if facts_read.title:
+                                st.dataframe([{"字段": k, "读取值": v} for k, v in facts_read.title.items()],
+                                             use_container_width=True, hide_index=True)
+                            if bom_read:
+                                st.dataframe(bom_read, use_container_width=True, hide_index=True)
+                            unit_note = "单位未知，请确认，未默认按毫米解释。" if not facts_read.insunits else ""
+                            st.caption(f"单位：{facts_read.unit_name}（INSUNITS={facts_read.insunits}）；{unit_note}图层：{'、'.join(facts_read.layers)}")
+                            st.caption(f"尺寸判定状态：{facts_read.assessment_reason()}。")
+                        st.download_button("下载读取报告",
+                                           data=external_read_report(up.name, facts_read, bom_read, gchk).encode("utf-8"),
+                                           file_name=f"{up.name}-读取报告.md", mime="text/markdown",
+                                           use_container_width=True, key="up_external_report")
                     warn_n = gs["检查项"] - gs["通过"]
                     head = "文件检查完成，尺寸未验收。"
                     if warn_n:
@@ -303,8 +344,8 @@ with tab_upload:
                                        "结果": "通过" if c.ok else "提示"} for c in gchk],
                                      use_container_width=True, hide_index=True)
 
-                    if part2 is not None and do_audit:
-                        facts2 = extract(p)
+                    if part2 is not None and do_audit and facts_read.read_level >= 2:
+                        facts2 = facts_read
                         if not facts2.circles and not facts2.polylines:
                             st.error("未读取到可用于尺寸验收的圆或多段线。")
                         else:
