@@ -23,6 +23,7 @@ import math
 from .extract import Facts, _parse_title_block
 from .schema import Manifest
 from .tolerance import linear_tolerance, describe
+from .tolerance import linear_tolerance, describe
 
 TOL = 0.5          # mm锛屽浘绾歌〃杈剧殑绮惧害瓒冲锛涜繖鏄?鍙京鎶ょ殑瀹瑰樊"
 TOL_POS = 1.0      # mm锛屽瓟浣嶅宸?
@@ -45,6 +46,9 @@ class Check:
 
 def _near(a: float, b: float, tol: float = TOL) -> bool:
     return abs(a - b) <= tol
+
+def _tol(f: Facts, size: float, fallback: float) -> float:
+    return linear_tolerance(f.tol_grade, size) or fallback
 
 
 def _tol(f: Facts, size: float, fallback: float) -> float:
