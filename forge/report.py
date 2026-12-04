@@ -45,6 +45,7 @@ def build_report(*, filename: str, dxf_bytes: bytes, name: str, material: str,
     lines.append(f"| 材料 / 数量 | {material} / {qty} |")
     lines.append(f"| 验收时间 | {when} |")
     lines.append(f"| 规则版本 | {RULE_VERSION} |")
+    lines.append(f"| 容差依据 | {s.get('tolerance_source', '程序默认 0.5mm（图纸未注明公差等级）')} |")
     lines.append(f"| 检查项 | {s['检查项']} 项（通过 {s['通过']}，硬性错误 {s['硬性错误']}） |")
     lines.append("")
     lines.append(f"## 结论\n\n**{verdict}**")

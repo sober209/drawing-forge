@@ -190,7 +190,7 @@ def run_generate(spec: dict, mode: str = "不动它（正常出图）",
         png = preview(dxf, outdir / "part.png")
         facts = extract(dxf)
         checks = audit(m, facts)
-        s = summary(checks)
+        s = summary(checks, facts)
         dxf_bytes = Path(dxf).read_bytes()
         tampered = mode != "不动它（正常出图）"
         extra = list(extra_lines or [])
@@ -351,7 +351,7 @@ with tab_upload:
                         else:
                             m2 = Manifest.from_dict(spec2)
                             checks2 = audit(m2, facts2)
-                            s2 = summary(checks2)
+                            s2 = summary(checks2, facts2)
                             png2 = preview(p, outdir / "upload.png")
                             extra = [
                                 f"文件由用户上传，SHA-256：{sha256(data)}",

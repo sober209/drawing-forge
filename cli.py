@@ -153,9 +153,10 @@ def main(argv=None) -> int:
           f"{len(facts.texts)} 文字")
 
     checks = audit(m, facts)
-    s = summary(checks)
+    s = summary(checks, facts)
     print(f"[4/4] 验收  {s['通过']}/{s['检查项']} 通过，硬性错误 {s['硬性错误']} 项 "
           f"→ {s['结论']}")
+    print(f"    容差依据：{s['tolerance_source']}")
 
     bad = [c for c in checks if not c.ok]
     if bad:
