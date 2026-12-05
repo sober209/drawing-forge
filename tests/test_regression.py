@@ -123,6 +123,34 @@ class RegressionTests(unittest.TestCase):
         with self.assertRaises(ManifestError):
             Manifest.from_dict(data)
 
+    def test_examples_annotations_are_attributed(self):
+        """干净样例的标注必须全部可归因、关键尺寸不缺标注。"""
+        for filename in (
+            "flange_160.json",
+            "plate_200x120.json",
+            "bracket_120x80.json",
+        ):
+            with self.subTest(example=filename):
+                manifest, dxf = self.build_example(filename)
+                checks = audit(manifest, extract(dxf))
+                for c in checks:
+                    if c.name in ("标注一致", "标注缺失") and not c.ok:
+                        self.fail(f"{filename}: {c.as_dict()}")
+
+    def test_tampered_dim_fails_annotation_consistency(self):
+        """几何没动、标注被改错：硬性「标注一致」+ 提示「标注缺失」。"""
+        manifest, dxf = self.build_example("plate_200x120.json")
+        msg = cli.tamper_dim(dxf, 150)
+        self.assertIn("150", msg)
+
+        checks = audit(manifest, extract(dxf))
+        self.assert_check_failed(checks, "标注一致")
+        missing = [c for c in checks if c.name == "标注缺失" and "板长" in c.expected]
+        self.assertEqual(len(missing), 1)
+        self.assertFalse(missing[0].ok)
+        self.assertEqual(missing[0].severity, "soft")
+        self.assertEqual(summary(checks)["结论"], "检查未通过（存在硬性错误）")
+
 
 if __name__ == "__main__":
     unittest.main()

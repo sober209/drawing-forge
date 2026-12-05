@@ -37,6 +37,7 @@ class Facts:
     tol_grade_source: str = "程序默认"
     unit_conflict: str = ""
     dims: list[dict] = field(default_factory=list)
+    label_values: list[float] = field(default_factory=list)  # 尺寸标注/直径/PCD 文本里的数值，用于标注↔几何一致性
     root_counts: dict[str, int] = field(default_factory=dict)
     read_warnings: list[str] = field(default_factory=list)
     paper_layouts: dict[str, int] = field(default_factory=dict)
@@ -124,6 +125,33 @@ def parse_tolerance_grade(notes: list[str]) -> tuple[str | None, str]:
         grade = match.group(1).lower()
         return grade, f"GB/T 1804-{grade}"
     return "m", "GB/T 1804-m（未指定等级，按 m 级）"
+
+
+def _collect_label_values(f: "Facts") -> list[float]:
+    """图纸上的尺寸标注值，按来源汇总：
+
+    - DIMENSION 实体（外部图纸）：e.get_measurement()
+    - DIM/标注 图层上的纯数字文字（我们自己手写的线性尺寸）
+    - 任意文字里的「Ø12」「PCD 120」模式（直径标签与分布圆标注）
+
+    只取数值、不判断对错；对错在 oqa 的「标注↔几何」检查里判。
+    """
+    vals: set[float] = set()
+    for d in f.dims:
+        v = d.get("value")
+        if v is not None:
+            vals.add(round(float(v), 3))
+    for t in f.texts:
+        c = t["content"].strip()
+        if t["layer"].strip().upper() in ("DIM", "标注"):
+            m = re.fullmatch(r"\d+(?:\.\d+)?", c)
+            if m:
+                vals.add(round(float(m.group()), 3))
+        for m in re.finditer(r"Ø\s*(\d+(?:\.\d+)?)", c):
+            vals.add(round(float(m.group(1)), 3))
+        for m in re.finditer(r"PCD\s*(\d+(?:\.\d+)?)", c, re.I):
+            vals.add(round(float(m.group(1)), 3))
+    return sorted(vals)
 
 
 def _parse_title_block(texts: list[dict]) -> dict[str, str]:
@@ -289,6 +317,7 @@ def extract(dxf_path: str | Path, max_depth: int = 4) -> Facts:
     f.title = _parse_title_block([t for t in f.texts if t.get("source") == "模型空间"])
     f.notes = [t["content"] for t in f.texts if any(k in t["content"] for k in ("技术要求","未注","GB/T","GB1804"))]
     f.tol_grade, f.tol_grade_source = parse_tolerance_grade(f.notes)
+    f.label_values = _collect_label_values(f)
     header_unit = {"毫米":"mm","厘米":"cm","米":"m","英寸":"inch"}.get(f.unit_name)
     title_unit = {"毫米":"mm","厘米":"cm","米":"m","英寸":"inch"}.get(f.title.get("单位","").lower(), f.title.get("单位","").lower())
     if header_unit and title_unit and header_unit != title_unit:

@@ -3,6 +3,7 @@
     python cli.py examples/flange_160.json                 # 生成 + 预览 + 验收
     python cli.py examples/flange_160.json --tamper        # 演示：删掉一个孔
     python cli.py examples/flange_160.json --shift-holes 3 # 演示：整组孔偏移 3mm
+    python cli.py examples/plate_200x120.json --tamper-dim 150  # 演示：标注被改错
     python cli.py examples/flange_160.json --dxf some.dxf --audit-only  # 拿 manifest 验收已有图纸
     python cli.py --dxf some.dxf --audit-only              # 只读取外部图纸结构（不做尺寸判定）
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -57,6 +59,23 @@ def shift_holes(dxf_path: Path, dx: float, dy: float = 0.0) -> str:
         doc.saveas(dxf_path)
         return f"{n} 个孔整体平移 ({dx:+g}, {dy:+g}) mm"
     return "没有孔可移动"
+
+
+def tamper_dim(dxf_path: Path, wrong_value: float) -> str:
+    """模拟第三种事故：几何没动，有人把尺寸标注改错了。"""
+    doc = ezdxf.readfile(str(dxf_path))
+    msp = doc.modelspace()
+    for e in list(msp):
+        if e.dxftype() != "TEXT":
+            continue
+        if e.dxf.get("layer", "").strip().upper() != "DIM":
+            continue
+        c = e.dxf.text.strip()
+        if re.fullmatch(r"\d+(?:\.\d+)?", c):
+            e.dxf.text = f"{wrong_value:g}"
+            doc.saveas(dxf_path)
+            return f"标注 {c} 被改成 {wrong_value:g}（几何未动）"
+    return "没有可改的数字标注"
 
 
 def _load_manifest(path: str) -> Manifest | None:
@@ -106,6 +125,8 @@ def main(argv=None) -> int:
     ap.add_argument("--tamper", action="store_true", help="生成后删一个孔，演示验收能否发现")
     ap.add_argument("--shift-holes", type=float, default=0.0,
                     help="生成后把整组孔平移 N mm（默认 0）")
+    ap.add_argument("--tamper-dim", type=float, default=0.0,
+                    help="生成后把第一个数字标注改成 N（几何不动，演示标注↔几何检查）")
     ap.add_argument("--no-png", action="store_true", help="跳过 PNG 预览")
     args = ap.parse_args(argv)
 
@@ -143,6 +164,8 @@ def main(argv=None) -> int:
             print(f"[!] 破坏注入：{tamper(dxf)}")
         if args.shift_holes:
             print(f"[!] 破坏注入：{shift_holes(dxf, args.shift_holes)}")
+        if args.tamper_dim:
+            print(f"[!] 破坏注入：{tamper_dim(dxf, args.tamper_dim)}")
 
         if not args.no_png:
             png = preview(dxf, outdir / f"{stem}.png")

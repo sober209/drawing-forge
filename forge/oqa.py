@@ -17,6 +17,8 @@ v2 修订（依据 codex 评审）：
 v3 修订（2026-12-05）：
   7. 尺寸容差不再硬编码：技术要求标了 GB/T 1804-f/m/c/v 时按表取值，
      未标注时回退 TOL/TOL_POS 程序默认值，并把依据写进报告的 tolerance_source。
+  8. 标注 ↔ 几何内部一致性（_ann_checks）：标注值必须能在名义尺寸/实测几何
+     里归因（硬性），关键尺寸必须有标注（提示）。
 """
 from __future__ import annotations
 
@@ -55,6 +57,62 @@ def _tol(f: Facts, size_mm: float, fallback: float) -> float:
     """图纸标注了 GB/T 1804 等级就按表取 ±，否则用程序兜底。"""
     v = linear_tolerance(f.tol_grade, size_mm)
     return fallback if v is None else v
+
+
+def _key_sizes(m: Manifest, f: Facts) -> list[tuple[str, float, float]]:
+    """零件上必须有标注的关键尺寸：(名称, 名义值, 容差)。"""
+    ks: list[tuple[str, float, float]] = []
+    def add(name, v, fb):
+        if v:
+            ks.append((name, float(v), _tol(f, v, fb)))
+    if m.part == "plate":
+        add("板长", m.length, TOL)
+        add("板宽", m.width, TOL)
+    elif m.part == "flange":
+        add("外径", m.od, TOL)
+        add("内孔", m.id, TOL)
+        add("螺栓孔径", m.hole_d, TOL)
+        add("分布圆 PCD", m.pcd, TOL)
+    else:
+        add("支架长", m.length, TOL)
+        add("支架宽", m.width, TOL)
+        add("腿宽", m._l_leg(), TOL)
+    for d in sorted({round(h.d, 2) for h in m.holes}):
+        add("孔径", d, TOL)
+    return ks
+
+
+def _dim_candidates(m: Manifest, f: Facts) -> list[tuple[float, float]]:
+    """每个标注值可以归因到的目标集合：(值, 容差)。"""
+    out = [(v, t) for _, v, t in _key_sizes(m, f)]
+    if m.part == "plate" and m.holes:
+        L, W = m.length, m.width
+        h = min(m.holes, key=lambda h: (h.x + L / 2) ** 2 + (h.y + W / 2) ** 2)
+        dx, dy = abs(h.x + L / 2), abs(h.y + W / 2)
+        out.append((dx, _tol(f, dx, TOL_POS)))
+        out.append((dy, _tol(f, dy, TOL_POS)))
+    return out
+
+
+def _ann_checks(m: Manifest, f: Facts) -> list[Check]:
+    """标注 ↔ 几何内部一致性（任务 3）：
+
+    - 标注→几何（硬性）：每个标注值必须能在名义尺寸或实测几何里找到对应，
+      标了一个几何里不存在的尺寸，就是图纸自相矛盾；
+    - 几何→标注（提示）：每个关键尺寸必须有标注，缺标注是提示级问题。
+    """
+    out: list[Check] = []
+    cands = _dim_candidates(m, f)
+    orphans = [v for v in f.label_values
+               if not any(_near(v, c, tol) for c, tol in cands)]
+    out.append(Check("标注一致", "每个尺寸标注都能在几何/要求里找到对应",
+                     "全部可归因" if not orphans else f"异常标注 {' '.join(f'{v:g}' for v in orphans)}",
+                     not orphans, "hard"))
+    for name, val, tol in _key_sizes(m, f):
+        if not any(_near(v, val, tol) for v in f.label_values):
+            out.append(Check("标注缺失", f"{name} 应有尺寸标注",
+                             "未找到对应标注", False, "soft"))
+    return out
 
 
 def _outline_bbox(f: Facts):
@@ -128,6 +186,9 @@ def audit(m: Manifest, f: Facts) -> list[Check]:
         checks += _audit_flange(m, f, holes)
     else:
         checks += _audit_bracket(m, f, holes)
+
+    # ---------- 标注 ↔ 几何一致性 ----------
+    checks += _ann_checks(m, f)
 
     # ---------- 图纸卫生 ----------
     stray = [t for t in f.texts if t["layer"].upper() == "0"]
@@ -270,5 +331,5 @@ def summary(checks: list[Check], facts: Facts | None = None) -> dict:
                  else "存在提示，未发现硬性错误" if failed
                  else "本次检查全部通过"),
         "tolerance_source": tol_src,
-        "未覆盖项": "凸台/倒角/形位公差/表面粗糙度/三维装配——当前版本不支持，报告中不得视为已验收",
+        "未覆盖项": "凸台/倒角/形位公差/表面粗糙度/三维装配——当前版本不支持，报告中不得视为已验收；尺寸标注只校验可归因的线性值与直径",
     }
