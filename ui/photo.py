@@ -37,14 +37,14 @@ def _empty_geometry_message(processed: bytes, config: vision.VisionConfig, fallb
 
 
 def render_photo():
-    st.subheader("照片生成")
+    st.subheader("照片生成（实验性）")
     config = _config()
     if not config.ready:
         st.info("视觉服务尚未配置。手动填写可直接生成当前支持的零件图。")
         st.button("改为手动填写", key="photo_manual_unconfigured", on_click=_switch_to_manual)
     left, right = st.columns([43, 57], gap="large")
     with left:
-        upload = st.file_uploader("上传工程图照片（支持整张多视图）", type=["png", "jpg", "jpeg", "webp"],
+        upload = st.file_uploader("上传单个视图的照片；整张图纸请先截取一个视图", type=["png", "jpg", "jpeg", "webp"],
                                   max_upload_size=5, key="photo_upload")
         if upload is None:
             st.info("上传单视图或整张多视图图纸；系统尝试分离视图，选择其中一个核对并标定后生成 DXF。")

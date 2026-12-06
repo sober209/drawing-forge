@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import shutil
+import time
+from datetime import date
 from html import escape
 import tempfile
 from pathlib import Path
@@ -15,6 +17,8 @@ from forge.extract import extract, bom, to_markdown
 from forge.oqa import audit, summary
 from forge.render import build, preview
 from forge.report import build_report, sha256, RULE_VERSION
+from forge.delivery import decision, batch_rows, batch_csv
+from forge.pdf_report import build_pdf
 from forge.schema import Manifest, ManifestError
 from cli import tamper, shift_holes
 from ui.presentation import render_shell, render_gallery, showcase_enabled
@@ -131,6 +135,13 @@ def param_form(default_part: str = "法兰", prefix: str = "p", ask_first: bool 
 
 def render_result(r: dict, key_prefix: str, allow_dxf: bool = True, meta: str = ""):
     s = r["summary"]
+    conclusion = r.get("delivery_decision") or decision(r["checks"], r.get("facts"))
+    st.subheader(conclusion.verdict)
+    if conclusion.issues:
+        st.markdown("**优先处理的问题**")
+        for issue in conclusion.issues:
+            st.write(f"- {issue}")
+    st.caption(f"建议动作：{conclusion.action}")
     kind, head, sub = verdict_text(s)
     st.markdown(
         f'<div class="df-status"><span class="t df-{kind}">{head}</span>'
@@ -177,6 +188,12 @@ def render_result(r: dict, key_prefix: str, allow_dxf: bool = True, meta: str = 
         c1.download_button("下载验收报告", data=r["report"].encode("utf-8"),
                            file_name=f"{r['name']}-验收报告.md", mime="text/markdown",
                            use_container_width=True, key=f"{key_prefix}_rep")
+    st.download_button("下载验收报告 PDF", data=build_pdf(
+        number=r.get("report_number", f"DF-{date.today():%Y%m%d}-001"),
+        filename=r.get("filename", f"{r['name']}.dxf"), dxf_bytes=r["dxf"],
+        verdict=conclusion.verdict, checks=r.get("pdf_checks", r["checks"])),
+        file_name=f"{r.get('report_number', f'DF-{date.today():%Y%m%d}-001')}.pdf",
+        mime="application/pdf", key=f"{key_prefix}_pdf")
 
 
 def run_generate(spec: dict, mode: str = "不动它（正常出图）",
@@ -210,6 +227,7 @@ def run_generate(spec: dict, mode: str = "不动它（正常出图）",
         return {
             "png": Path(png).read_bytes(), "dxf": dxf_bytes, "summary": s,
             "checks": checks, "bom_rows": bom(facts, dxf), "manifest": m.dump(),
+            "facts": facts,
             "name": m.name, "mode": mode,
             "n_circles": len(facts.circles), "n_polylines": len(facts.polylines),
             "n_texts": len(facts.texts), "layers": list(facts.layers),
@@ -298,113 +316,147 @@ with tab_gen:
                 render_result(r, "gen", allow_dxf=st.session_state.get("run_spec") == dict(spec))
 
 # ---------------------------------------------------------------- 上传 DXF
+def inspect_upload(filename: str, data: bytes, spec: dict | None, number: str) -> dict:
+    started = time.perf_counter()
+    result = {"filename": filename, "dxf": data, "report_number": number,
+              "checks": [], "general_checks": [], "hard_count": 0, "warning_count": 0}
+    outdir = Path(tempfile.mkdtemp(prefix="dfup_"))
+    try:
+        p = outdir / "upload.dxf"
+        p.write_bytes(data)
+        gchk = general.inspect(p)
+        facts = extract(p)
+        result.update(general_checks=gchk, facts=facts, bom_rows=bom(facts, p))
+        if spec is not None and facts.read_level >= 2:
+            manifest = Manifest.from_dict(spec)
+            checks = audit(manifest, facts)
+            result["checks"] = checks
+            result["audit_result"] = {
+                "png": Path(preview(p, outdir / "upload.png")).read_bytes(),
+                "dxf": data, "summary": summary(checks, facts), "checks": checks,
+                "bom_rows": result["bom_rows"], "manifest": manifest.dump(),
+                "name": filename.rsplit(".", 1)[0], "filename": filename,
+                "facts": facts, "report_number": number,
+                "n_circles": len(facts.circles), "n_polylines": len(facts.polylines),
+                "n_texts": len(facts.texts), "layers": list(facts.layers),
+                "report": build_report(filename=filename, dxf_bytes=data,
+                                       name=filename, material=manifest.material,
+                                       qty=manifest.qty, part=manifest.part,
+                                       checks=checks, summary_=summary(checks, facts),
+                                       extra_lines=["文件由用户上传，SHA-256：" + sha256(data),
+                                                    "读到的图层：" + "、".join(list(facts.layers)[:12]),
+                                                    "只读取模型空间；嵌套块最多递归 4 层；不支持外部参照与三维实体。"]),
+            }
+        all_checks = result["checks"] + gchk
+        missing = (facts.assessment_reason() if facts.read_level < 2 else "已确认的验收依据")
+        result["decision"] = decision(all_checks, facts) if result["checks"] else decision(missing=missing)
+        result["hard_count"] = sum(not c.ok and c.severity == "hard" for c in all_checks)
+        result["warning_count"] = sum(not c.ok and c.severity != "hard" for c in all_checks)
+        if result.get("audit_result"):
+            result["audit_result"]["delivery_decision"] = result["decision"]
+            result["audit_result"]["pdf_checks"] = all_checks
+    except Exception as error:
+        result["error"] = f"{type(error).__name__}: {error}"
+        result["decision"] = decision(missing="有效 DXF 文件")
+    finally:
+        result["elapsed"] = time.perf_counter() - started
+        shutil.rmtree(outdir, ignore_errors=True)
+    return result
+
+
 with tab_upload:
-    up = None
-    data = None
-    part2 = None
-    spec2 = None
-    do_audit = False
-
     col_in, col_out = st.columns(LEFT_RIGHT, gap="large")
-
     with col_in, st.container(border=not BEFORE_DESIGN, key="df_col_in"):
-        up = st.file_uploader("上传 DXF", type=["dxf"], accept_multiple_files=False,
-                              max_upload_size=8)
-        st.caption("单个 DXF 文件，最大 8 MB")
+        uploads = st.file_uploader("上传 DXF", type=["dxf"], accept_multiple_files=True,
+                                   max_upload_size=8, key="batch_uploads")
+        st.caption("一次最多 20 个 DXF；单个最大 8 MB")
         st.divider()
         st.markdown("**尺寸验收**")
-        st.caption("尺寸判定需要验收依据。填写后提交，才判尺寸对不对。")
+        st.caption("同一批图使用下方已确认参数；不同零件或尺寸请分批验收。")
         part2, spec2 = param_form(prefix="up", ask_first=True)
-        if part2 is None:
-            st.caption("先选择零件类型。")
-        else:
-            do_audit = st.button("开始尺寸验收", type="primary", use_container_width=True)
-
+        do_audit = st.button("开始尺寸验收", type="primary", use_container_width=True,
+                             disabled=not uploads or part2 is None)
     with col_out, st.container(border=not BEFORE_DESIGN, key="df_col_out"):
-        if up is None:
+        if not uploads:
             _placeholder("上传 DXF 后，这里先做文件检查；填好验收依据再做尺寸验收。")
+        elif len(uploads) > 20:
+            st.error("一次最多上传 20 个 DXF，请分批验收。")
         else:
-            data = up.getvalue()
-            if len(data) > 8 * 1024 * 1024:
-                st.error("文件超过 8 MB，请上传较小的文件。")
+            files = [(up.name, up.getvalue()) for up in uploads]
+            oversize = [name for name, data in files if len(data) > 8 * 1024 * 1024]
+            if oversize:
+                st.error("文件超过 8 MB：" + "、".join(oversize))
             else:
-                outdir = Path(tempfile.mkdtemp(prefix="dfup_"))
-                try:
-                    p = outdir / "upload.dxf"
-                    p.write_bytes(data)
-                    gchk = general.inspect(p)
-                    gs = general.summary(gchk)
-                    facts_read = extract(p)
-                    bom_read = bom(facts_read, p)
-                    if facts_read.read_level < 2:
-                        st.info(f"已完成 Level {facts_read.read_level} 读取：识别到 {len(bom_read)} 行 BOM、{len(facts_read.title)} 个标题栏字段。"
-                                "本图属于外部装配/多零件格式，当前不做尺寸判定。")
-                        with st.expander(f"读取结果（Level {facts_read.read_level}）", expanded=True):
-                            if facts_read.title:
-                                st.dataframe([{"字段": k, "读取值": v} for k, v in facts_read.title.items()],
-                                             use_container_width=True, hide_index=True)
-                            if bom_read:
-                                st.dataframe(bom_read, use_container_width=True, hide_index=True)
-                            unit_note = "单位未知，请确认，未默认按毫米解释。" if not facts_read.insunits else ""
-                            st.caption(f"单位：{facts_read.unit_name}（INSUNITS={facts_read.insunits}）；{unit_note}图层：{'、'.join(facts_read.layers)}")
-                            st.caption(f"尺寸判定状态：{facts_read.assessment_reason()}。")
-                        st.download_button("下载读取报告",
-                                           data=external_read_report(up.name, facts_read, bom_read, gchk).encode("utf-8"),
-                                           file_name=f"{up.name}-读取报告.md", mime="text/markdown",
-                                           use_container_width=True, key="up_external_report")
-                    warn_n = gs["检查项"] - gs["通过"]
-                    head = "文件检查完成，尺寸未验收。"
-                    if warn_n:
-                        head += f"发现 {warn_n} 项提示。"
-                    st.markdown(f'<div class="df-status"><span class="t">{head}</span></div>',
-                                unsafe_allow_html=True)
-                    with st.expander(f"文件检查（{gs['检查项']}）"):
-                        st.dataframe([{"检查项": c.name, "要求": c.expected, "检测值": c.actual,
-                                       "结果": "通过" if c.ok else "提示"} for c in gchk],
-                                     use_container_width=True, hide_index=True)
-
-                    if part2 is not None and do_audit and facts_read.read_level >= 2:
-                        facts2 = facts_read
-                        if not facts2.circles and not facts2.polylines:
-                            st.error("未读取到可用于尺寸验收的圆或多段线。")
-                        else:
-                            m2 = Manifest.from_dict(spec2)
-                            checks2 = audit(m2, facts2)
-                            s2 = summary(checks2, facts2)
-                            png2 = preview(p, outdir / "upload.png")
-                            extra = [
-                                f"文件由用户上传，SHA-256：{sha256(data)}",
-                                "读到的图层：" + "、".join(list(facts2.layers)[:12]),
-                                "只读取模型空间；嵌套块最多递归 4 层；不支持外部参照与三维实体。",
-                            ]
-                            r2 = {
-                                "png": Path(png2).read_bytes(), "dxf": data, "summary": s2,
-                                "checks": checks2, "bom_rows": bom(facts2, p),
-                                "manifest": m2.dump(), "name": up.name.rsplit(".", 1)[0],
-                                "n_circles": len(facts2.circles),
-                                "n_polylines": len(facts2.polylines),
-                                "n_texts": len(facts2.texts), "layers": list(facts2.layers),
-                                "report": build_report(filename=up.name, dxf_bytes=data,
-                                                       name=up.name, material=m2.material,
-                                                       qty=m2.qty, part=m2.part,
-                                                       checks=checks2, summary_=s2,
-                                                       extra_lines=extra),
-                            }
-                            st.divider()
-                            render_result(r2, "up", allow_dxf=False, meta=f"文件 {up.name}")
-                except ManifestError as e:
-                    st.error(f"请检查验收依据：{e}")
-                except Exception as e:
+                signature = tuple((name, sha256(data)) for name, data in files)
+                if do_audit:
+                    try:
+                        Manifest.from_dict(spec2)
+                    except ManifestError as error:
+                        st.error(f"请检查验收依据：{error}")
+                    else:
+                        st.session_state["batch_audit_signature"] = (signature, repr(spec2))
+                audit_ready = (part2 is not None and
+                               st.session_state.get("batch_audit_signature") == (signature, repr(spec2)))
+                cache_key = (signature, repr(spec2) if audit_ready else None)
+                if st.session_state.get("batch_cache_key") != cache_key:
+                    st.session_state["batch_results"] = [
+                        inspect_upload(name, data, spec2 if audit_ready else None,
+                                       f"DF-{date.today():%Y%m%d}-{i:03d}")
+                        for i, (name, data) in enumerate(files, 1)]
+                    st.session_state["batch_cache_key"] = cache_key
+                results = st.session_state["batch_results"]
+                st.subheader("批量验收汇总")
+                st.dataframe(batch_rows(results), hide_index=True, width="stretch")
+                st.download_button("下载汇总 CSV", batch_csv(results),
+                                   file_name=f"DF-{date.today():%Y%m%d}-汇总.csv",
+                                   mime="text/csv", key="batch_csv")
+                selected = st.selectbox("查看图纸明细", range(len(results)),
+                                        format_func=lambda i: f"{i + 1}. {results[i]['filename']}")
+                item = results[selected]
+                if not item.get("audit_result"):
+                    st.subheader(item["decision"].verdict)
+                    for issue in item["decision"].issues:
+                        st.write(f"- {issue}")
+                    st.caption(f"建议动作：{item['decision'].action}")
+                if item.get("error"):
                     st.error("无法解析 DXF，请检查文件是否有效。")
                     with st.expander("错误详情"):
-                        st.code(f"{type(e).__name__}: {e}")
-                finally:
-                    shutil.rmtree(outdir, ignore_errors=True)
+                        st.code(item["error"])
+                else:
+                    facts = item["facts"]
+                    if facts.read_level < 2:
+                        st.info(f"已完成 Level {facts.read_level} 读取：识别到 {len(item['bom_rows'])} 行 BOM、{len(facts.title)} 个标题栏字段。本图当前不做尺寸判定。")
+                        with st.expander(f"读取结果（Level {facts.read_level}）", expanded=True):
+                            if facts.title:
+                                st.dataframe([{"字段": k, "读取值": v} for k, v in facts.title.items()], hide_index=True)
+                            if item["bom_rows"]:
+                                st.dataframe(item["bom_rows"], hide_index=True)
+                            st.caption(f"单位：{facts.unit_name}（INSUNITS={facts.insunits}）；图层：{'、'.join(facts.layers)}")
+                            st.caption(f"尺寸判定状态：{facts.assessment_reason()}。")
+                    with st.expander(f"文件检查（{len(item['general_checks'])}）"):
+                        st.dataframe([{"检查项": c.name, "要求": c.expected, "检测值": c.actual,
+                                       "结果": "通过" if c.ok else "提示"}
+                                      for c in item["general_checks"]], hide_index=True)
+                    if item.get("audit_result"):
+                        render_result(item["audit_result"], f"up_{selected}", allow_dxf=False,
+                                      meta=f"文件 {item['filename']}")
+                    else:
+                        st.download_button("下载读取报告",
+                                           external_read_report(item["filename"], facts, item["bom_rows"], item["general_checks"]).encode("utf-8"),
+                                           file_name=f"{item['filename']}-读取报告.md", mime="text/markdown",
+                                           key=f"up_external_report_{selected}")
+                        st.download_button("下载验收报告 PDF", build_pdf(
+                            number=item["report_number"], filename=item["filename"],
+                            dxf_bytes=item["dxf"], verdict=item["decision"].verdict,
+                            checks=item["general_checks"], missing=item["decision"].verdict),
+                            file_name=f"{item['report_number']}.pdf", mime="application/pdf",
+                            key=f"up_pdf_{selected}")
 
 # ---------------------------------------------------------------- 模型出图
 if generation_mode == "模型出图":
     with tab_chat:
         model_source = st.radio("模型出图方式", ["描述生成", "照片生成"], horizontal=True,
+                                format_func=lambda value: "照片生成（实验性）" if value == "照片生成" else value,
                                 key="model_source")
         if model_source == "描述生成":
             render_workbench(run_generate, render_result, _placeholder)
