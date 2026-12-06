@@ -110,41 +110,39 @@ class Upload:
 
 
 class MultiViewUITests(VisionFixture, unittest.TestCase):
-
-    def app(self, outcome):
-        app = AppTest.from_string(UI_SCRIPT, default_timeout=20)
-        with patch("ui.photo._config", return_value=self.config), \
-                patch("streamlit.file_uploader", return_value=Upload(self.png)), \
-                patch("forge.vision.recognize_views", return_value=outcome):
+    def test_selection_marks_old_result_stale_without_request(self):
+        from forge import outline
+        from PIL import ImageDraw
+        picture=Image.new('L',(400,200),'white');draw=ImageDraw.Draw(picture);draw.rectangle((30,30,370,170),outline=0,width=3)
+        output=io.BytesIO();picture.save(output,'PNG');self.png=output.getvalue()
+        meta={'views':[{'box':[0,0,1,1],'projection':p,'labels':[],'shape_guess':'other','description':'测试单视图'} for p in ('main','top')]}
+        with patch('ui.photo._config',return_value=self.config),patch('streamlit.file_uploader',return_value=Upload(self.png)),patch('forge.vision.read_drawing_facts',return_value=meta) as call:
+            app=AppTest.from_string(UI_SCRIPT,default_timeout=20).run()
+            app.button(key='photo_recognize').click().run()
+            self.assertEqual(list(app.exception),[])
+            text=next(w for w in app.text_area if w.label=='补充或修改尺寸');text.input('总宽340毫米，总高140毫米')
+            next(b for b in app.button if b.label=='补充到本视图').click().run()
+            for w in app.selectbox:
+                if w.label.endswith('依据'):w.set_value('使用补充文字')
             app.run()
-            app.button(key="photo_recognize").click().run()
-        self.assertEqual(list(app.exception), [])
-        return app
+            next(w for w in app.checkbox if w.label.startswith('我已核对全部孔候选')).check().run()
+            next(w for w in app.checkbox if w.label.startswith('我已确认所选视图')).check().run()
+            app.button(key='photo_generate').click().run()
+            self.assertEqual(list(app.exception),[])
+            self.assertTrue(app.session_state['photo_engine_result']['passed'])
+            next(w for w in app.radio if w.label=='图纸视图').set_value(1).run()
+            self.assertEqual(list(app.exception),[])
+            self.assertTrue(any('已过期' in w.value for w in app.warning))
+            self.assertTrue(app.button(key='photo_generate').disabled)
+            self.assertEqual(call.call_count,1)
 
-    def test_selection_uses_crop_and_resets_confirmation_and_result(self):
-        views = [{"box": b, "png": self.png, "geometry": SHAPE, "error": ""} for b in BOXES]
-        app = self.app({"multiple": True, "views": views, "error": ""})
-        with patch("ui.photo._config", return_value=self.config), \
-                patch("streamlit.file_uploader", return_value=Upload(self.png)), \
-                patch("forge.vision.recognize_views") as call:
-            key = next(w.key for w in app.radio if w.label == "图纸视图")
-            app.checkbox(key="photo_confirm").check().run()
-            app.button(key="photo_generate").click().run()
-            self.assertEqual(list(app.exception), [])
-            self.assertEqual(app.session_state["photo_result"]["confirmation"]["view_box"], BOXES[0])
-            app.radio(key=key).set_value(1).run()
-            self.assertEqual(list(app.exception), [])
-            self.assertFalse(app.checkbox(key="photo_confirm").value)
-            self.assertNotIn("photo_result", app.session_state)
-            call.assert_not_called()
-
-    def test_all_failed_views_show_manual_button_without_exception(self):
-        outcome = {"multiple": True, "views": [{"box": BOXES[0], "png": self.png,
-                    "geometry": None, "error": "该视图识别失败"}], "error": "所有视图均未识别成功，请改用手动填写。"}
-        app = self.app(outcome)
-        self.assertTrue(any("手动填写" in w.value for w in app.warning))
-        self.assertTrue(any(w.label == "改为手动填写" for w in app.button))
+    def test_service_failure_has_manual_path_without_exception(self):
+        with patch('ui.photo._config',return_value=self.config),patch('streamlit.file_uploader',return_value=Upload(self.png)),patch('forge.vision.read_drawing_facts',side_effect=vision.VisionError('视觉识别超时，请手动填写')):
+            app=AppTest.from_string(UI_SCRIPT,default_timeout=20).run()
+            app.button(key='photo_recognize').click().run()
+            self.assertEqual(list(app.exception),[])
+            self.assertTrue(any('手动填写' in w.value for w in app.warning))
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     unittest.main()
