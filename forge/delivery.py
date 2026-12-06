@@ -45,10 +45,10 @@ def decision(checks=None, facts=None, *, missing: str = "验收依据") -> Decis
         ranked.append((-ratio, index, issue))
     issues = tuple(row[2] for row in sorted(ranked)[:3])
     if any(check.severity == "hard" for check in failed):
-        return Decision("不能下料", "先修正硬性错误，再送审", issues)
+        return Decision("本次检查未通过", "先修正硬性错误，再送审", issues)
     if failed:
-        return Decision("需补证据（缺提示项确认）", "确认提示项后再决定是否下料", issues)
-    return Decision("能下料", "按已确认参数安排下料，并核对未覆盖范围", ())
+        return Decision("需补证据（缺提示项确认）", "确认提示项后再决定是否送审", issues)
+    return Decision("本次检查通过", "按已确认参数准备生产前，请核对未覆盖范围", ())
 
 
 def batch_rows(results: list[dict]) -> list[dict]:

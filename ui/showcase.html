@@ -52,5 +52,48 @@
       </div>
       <div class="template-selection"><span id="template-description">已选择法兰，可在工作台调整尺寸。</span><button class="button text-button" id="use-template">使用此模板 <span data-icon="arrow-right"></span></button></div>
     </section>
+    <section id="capability" class="capability" aria-labelledby="capability-heading">
+      <div class="section-heading"><div><h2 id="capability-heading">能力与边界</h2></div><span class="section-aside">当前版本的实际范围，不含尚未实现的检查</span></div>
+      <div class="cap-grid">
+        <article class="cap-card">
+          <h3>会检查</h3>
+          <ul>
+            <li>轮廓外包尺寸：长与宽</li>
+            <li>孔径、孔数与孔位：安装孔、均布螺栓孔</li>
+            <li>标题栏：名称、材料、数量；比例与图号查是否齐全</li>
+            <li>同心度、均布角度、孔是否落在材料内</li>
+            <li>标注值与几何是否一致</li>
+          </ul>
+        </article>
+        <article class="cap-card">
+          <h3>不检查</h3>
+          <ul>
+            <li>凸台、倒角、圆角与拔模</li>
+            <li>制造公差、表面粗糙度、热处理</li>
+            <li>焊接符号、装配关系与三维干涉</li>
+            <li>外部参照、图纸空间、未标注的工艺要求</li>
+            <li>支架轮廓与孔几何尚未完整实现；盲孔、沉孔、螺纹孔不支持</li>
+            <li>材料性能、压力与行业标准符合性</li>
+          </ul>
+        </article>
+        <article class="cap-card">
+          <h3>怎么验收</h3>
+          <ul>
+            <li>生成后由独立读图程序重新打开 DXF</li>
+            <li>分项规则逐条比对：轮廓、孔径孔位、标题栏、同心与均布</li>
+            <li>照片出图另做四项回读：闭合轮廓、孔数孔径、外包尺寸、宽高比</li>
+            <li>结论只对已覆盖项成立，未覆盖项单独列出</li>
+            <li>报告记录规则版本与文件哈希，可回溯</li>
+          </ul>
+        </article>
+      </div>
+      <div class="cap-facts">
+        <div><strong>151</strong><span>自动化测试</span></div>
+        <div><strong>13 / 11 / 9</strong><span>分项检查数：法兰 / 底板 / 支架 · DF-OQA-1.2</span></div>
+        <div><strong>0.94%</strong><span>真实照片外包高度误差</span></div>
+        <div><strong>2 张</strong><span>真实照片：1 张通过，1 张按设计判失败</span></div>
+      </div>
+      <p class="cap-limit"><strong>已知限制</strong>照片生成仍是实验性的：同一张图两次识别可能不同，只用于辅助录入，结果需人工确认。当前只覆盖法兰、安装底板、L 形支架三类平板件，不替代工艺审查与首件检验。</p>
+    </section>
   </main>
 </div>

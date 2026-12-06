@@ -14,8 +14,8 @@ class Facts:
 
 class DeliveryTests(unittest.TestCase):
     def test_three_decision_states(self):
-        self.assertEqual(decision([]).verdict, "能下料")
-        self.assertEqual(decision([Check("孔数", "6", "5", False)]).verdict, "不能下料")
+        self.assertEqual(decision([]).verdict, "本次检查通过")
+        self.assertEqual(decision([Check("孔数", "6", "5", False)]).verdict, "本次检查未通过")
         self.assertEqual(decision(missing="验收依据").verdict, "需补证据（缺 验收依据）")
         self.assertTrue(decision([Check("标注缺失", "应有", "未找到", False, "soft")]).verdict.startswith("需补证据"))
 
@@ -40,7 +40,7 @@ class DeliveryTests(unittest.TestCase):
 
     def test_pdf_is_nonempty_with_number_and_verdict(self):
         pdf = build_pdf(number="DF-20261206-001", filename="one.dxf", dxf_bytes=b"DXF",
-                        verdict="不能下料", checks=[Check("外径", "Ø160", "Ø150", False)],
+                        verdict="本次检查未通过", checks=[Check("外径", "Ø160", "Ø150", False)],
                         report_date=date(2026, 12, 6))
         self.assertTrue(pdf.startswith(b"%PDF-"))
         self.assertGreater(len(pdf), 3000)
@@ -48,7 +48,7 @@ class DeliveryTests(unittest.TestCase):
         raw_title = re.search(rb"/Title \((.*?)\) /Trapped", pdf).group(1)
         title = re.sub(rb"\\([0-7]{3})", lambda match: bytes([int(match.group(1), 8)]), raw_title).decode("utf-16")
         self.assertIn("DF-20261206-001", title)
-        self.assertIn("不能下料", title)
+        self.assertIn("本次检查未通过", title)
 
 
 if __name__ == "__main__":
