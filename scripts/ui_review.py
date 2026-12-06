@@ -247,6 +247,7 @@ with sync_playwright() as p:
     snap(page, "uploaded-result.png", "#workspace")
 
     page.get_by_role("tab", name="需求与参数表", exact=True).click()
+    page.get_by_text("原有规则 / CSV", exact=True).click()
     page.get_by_role("combobox", name="需求识别方式", exact=True).click()
     page.get_by_role("option", name="规则识别", exact=True).click()
     snap(page, "tab-intake.png", "#workspace")

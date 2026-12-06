@@ -26,7 +26,6 @@ def _render_settings():
     """原生侧边栏控件保存本次会话的整站外观偏好。"""
     with st.sidebar:
         st.header("设置")
-        st.caption("调整外观，让图纸工作更舒适。")
         appearance = st.radio("外观模式", ["跟随系统", "浅色", "深色"], key="ui_appearance")
         accent = st.selectbox("主题色", ["蓝色", "靛蓝", "青绿"], key="ui_accent")
         font = st.selectbox("字体", ["标准字体", "工程字体"], key="ui_font")
@@ -36,13 +35,11 @@ def _render_settings():
         solid = st.toggle("减少透明效果", key="ui_solid")
         st.button("恢复默认外观", key="ui_reset", on_click=_reset_appearance,
                   use_container_width=True)
-        st.divider()
-        st.caption("外观设置在本次会话中保留。")
         from .ai_settings import configs
         st.subheader("AI 服务")
         config = configs()["deepseek"]
         st.caption(f"DeepSeek：{'已配置' if config.ready else '待配置 API 密钥与模型'}")
-        st.caption("在「需求与参数表」选择 DeepSeek AI 或规则识别。API 按调用计费，密钥由网站管理员在服务端配置。")
+        st.caption("在「出图 → 模型出图」选择描述或照片。API 按调用计费，密钥由网站管理员在服务端配置。")
     return {
         "appearance": {"跟随系统": "system", "浅色": "light", "深色": "dark"}[appearance],
         "accent": {"蓝色": "blue", "靛蓝": "indigo", "青绿": "teal"}[accent],

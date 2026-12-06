@@ -149,3 +149,8 @@ hr { border:0; border-top:1px solid var(--line); margin:25px 0; }
   .stTabs [role="tablist"]>[role="tab"]{min-height:76px;padding:12px 8px;font-size:1rem;border-radius:12px;}
   .stTabs [role="tablist"]>[role="tab"] p{font-size:1rem!important;}
 }
+
+/* The conversation and preview remain separate, real Streamlit business panels. */
+:is(.st-key-df_workbench_chat,.st-key-df_workbench_preview){background:var(--surface)!important;border:1px solid var(--line)!important;border-radius:20px!important;padding:22px!important;min-width:0}
+.st-key-df_workbench_preview{position:sticky;top:24px}
+@media(max-width:760px){:is(.st-key-df_workbench_chat,.st-key-df_workbench_preview){padding:16px!important}.st-key-df_workbench_preview{position:static}}
