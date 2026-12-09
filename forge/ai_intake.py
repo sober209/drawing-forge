@@ -118,6 +118,21 @@ def _norm_unit(unit, evidence: str = "") -> str | None:
     }
     if raw in alias and raw != "":
         return alias[raw]
+    if raw:
+        tokens = set()
+        for m in re.finditer(
+                r"毫米|厘米|millimet(?:er|re)s?|centimet(?:er|re)s?|met(?:er|re)s?|mm\b|cm\b|米|(?<!\w)m\b", raw, re.I):
+            word = m.group().lower()
+            if word.startswith("millimet"):
+                tokens.add("mm")
+            elif word.startswith("centimet"):
+                tokens.add("cm")
+            elif word.startswith("met"):
+                tokens.add("m")
+            else:
+                tokens.add(UNITS[word])
+        if len(tokens) == 1:
+            return tokens.pop()
     if evidence:
         found = {UNITS[m.group().lower()] for m in re.finditer(r"毫米|厘米|mm\b|cm\b|米|(?<!\w)m\b", evidence, re.I)}
         if len(found) == 1:
@@ -152,7 +167,10 @@ def validate_candidates(payload: dict, text: str, config: Config):
         evidence = evidence.strip()
         unit = _norm_unit(unit, evidence)
         if unit is None:
-            raise AIError("AI 返回了不支持的单位。")
+            # 认不出的单位不再让整段结果作废：这个字段按"缺单位"处理，其余继续。
+            result[name] = intake.Cand(raw=evidence, source="对话", status="unit_missing",
+                                       extractor=f"{LABELS[config.provider]} / {config.model}")
+            continue
         if name == "material":
             if unit or not isinstance(value, str) or not value.strip() or len(value) > 80 or value.strip().casefold() not in evidence.casefold():
                 raise AIError("AI 给出的材料在原文中没有对应依据。")
