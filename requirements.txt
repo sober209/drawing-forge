@@ -3,4 +3,4 @@ matplotlib==3.10.8
 streamlit==1.68.0
 Pillow==12.0.0
 reportlab==4.4.9
-numpy>=1.26,<3
+numpy==2.3.3
