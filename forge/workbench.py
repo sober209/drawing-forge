@@ -28,6 +28,27 @@ META = r"(?:请问)?(?:现在|我们|我)?(?:还)?(?:缺什么|缺哪些|缺啥|
 UNIT = r"毫米|厘米|mm|cm|米|m"
 GLOBAL_UNIT = re.compile(r"(?:单位(?:都|均)?(?:为|是)?|都(?:是|用)|均为|一律(?:为)?)[\s:：]*(毫米|厘米|mm|cm|米|m)(?![a-zA-Z])", re.I)
 NUMBER = r"[-+]?\d+(?:\.\d+)?"
+EDGE_RELATION = r"(?:每个)?孔(?:心|中心)到相邻两边(?:的)?(?:距离|边距)?"
+EQUAL_EDGE = EDGE_RELATION + r"(?:均|都)?(?:相同|一致)"
+LAYOUT_PHRASE = (r"四角(?:各\s*(?:一个|1个|一|1))?"
+                 r"(?:直径\s*\d+(?:\.\d+)?\s*(?:毫米|厘米|mm|cm|米|m)\s*的)?"
+                 r"(?:等径|相同直径)?通孔")
+
+
+def _supported_spans(text, has_layout):
+    spans = [m.span() for m in re.finditer(LAYOUT_PHRASE, text)]
+    if has_layout:
+        spans.extend(m.span() for m in re.finditer(EQUAL_EDGE + r"(?=$|[，,。；;！!？?])", text))
+    return spans
+
+
+def _residual(text, spans):
+    residual = list(text)
+    for start, end in spans:
+        residual[start:end] = " " * (end - start)
+    residual = "".join(residual)
+    residual = re.sub(r"(?:我想(?:要)?|我要|请生成|请帮我(?:做|画)?|请做|做一块|一块|一个|矩形|安装底板|安装板|底板|平板|板件|材料|采用|使用|要求|尺寸|参数|另外|还要|以及|和|与|且|是|为|的|都|均|改为|改成|修改为|调整为|更改为|以|为准)", "", residual)
+    return re.sub(r"[\s，,。；;：:、（）()！!？?]+", "", residual)
 
 
 def _now():
@@ -117,7 +138,11 @@ def _merge(state, field, values, text, turn):
 
 def _rule_values(text, global_unit):
     values, spans = {}, []
-    for field, pattern in intake._PAT.items():
+    patterns = dict(intake._PAT)
+    patterns["margin"] = (r"(?:孔心距边|孔中心距边|距边|边距|" + EDGE_RELATION + r"(?:均|都)?)\s*[:：]?\s*"
+                          + intake._NUM + r"\s*" + intake._UNIT + r"?")
+    patterns["hole_d"] = patterns["hole_d"].replace("四角通孔直径|", "四角通孔直径|(?<=四角各一个)直径|")
+    for field, pattern in patterns.items():
         pattern = pattern.replace(r"\s*[:：]?\s*", r"\s*(?:[:：=]|改为|改成|修改为|调整为|更改为|变成|是|为)?\s*", 1)
         pattern = pattern.replace(r"(\d+(?:\.\d+)?)", f"({NUMBER})")
         for match in re.finditer(pattern, text, re.I):
@@ -155,7 +180,7 @@ def _rule_values(text, global_unit):
 def _layout(text):
     if re.search(r"(?:不要|不是|不做|取消|去掉).*(?:四角|通孔)|非四角|盲孔|沉孔", text):
         return False
-    return bool(re.search(r"四角(?:各\s*(?:一个|1个|一|1))?(?:等径|相同直径)?通孔", text)
+    return bool(re.search(LAYOUT_PHRASE, text)
                 or ("四角各" in text and "通孔" in text and re.search(r"(?:一个|1个|一孔|1孔|等径)", text)))
 
 
@@ -237,6 +262,18 @@ def submit(state, text, candidates=None, error=None, pending=None):
             spans.append((0, len(text)))
         elif re.search(r"不要四角|不是四角|取消四角|非四角", text):
             state["layout"] = None
+        spans.extend(_supported_spans(text, bool(state["layout"])))
+        # Recover only old residual false alarms that deterministic parsing can
+        # now account for completely. Unsupported features remain blocking.
+        for issue in state["issues"]:
+            if issue["status"] != "open" or not issue["text"].startswith("尚未明确如何落实"):
+                continue
+            evidence = issue["evidence"]
+            _, old_spans = _rule_values(evidence, GLOBAL_UNIT.search(evidence))
+            old_spans.extend(_supported_spans(evidence, bool(state["layout"])))
+            if not _residual(evidence, old_spans):
+                issue.update(status="resolved", reason="原文已由受支持的参数及布局规则完整识别")
+                _event(state, "supported_requirement_resolved", issue_id=issue["id"], turn_id=turn)
         for feature in FEATURES:
             if feature.casefold() not in text.casefold():
                 continue
@@ -260,12 +297,12 @@ def submit(state, text, candidates=None, error=None, pending=None):
             if not isinstance(quote, str) or not quote.strip() or quote not in text:
                 _issue(state, "模型待解决项缺少原文依据，需重新说明", text, turn)
             else:
-                _issue(state, "仍需落实的要求：" + quote, quote, turn)
+                quote_spans = [(max(0, a - text.find(quote)), min(len(quote), b - text.find(quote)))
+                               for a, b in spans if a < text.find(quote) + len(quote) and b > text.find(quote)]
+                if _residual(quote, quote_spans):
+                    _issue(state, "仍需落实的要求：" + quote, quote, turn)
         # Keep unconsumed text visible rather than assume a complete drawing description.
-        residual = list(text)
-        for start, end in spans:
-            residual[start:end] = " " * (end - start)
-        residual = "".join(residual)
+        residual = _residual(text, spans)
         residual = re.sub(r"四角(?:各\s*(?:一个|1个|一|1))?(?:等径|相同直径)?通孔|四角各一个(?:直径)?(?:的)?通孔", "", residual)
         residual = re.sub(r"(?:我想(?:要)?|我要|请帮我(?:做|画)?|请做|做一块|一块|一个|矩形|安装底板|安装板|底板|平板|板件|材料|采用|使用|要求|尺寸|参数|另外|还要|以及|和|与|是|为|的|都|均|改为|改成|修改为|调整为|更改为|以|为准)", "", residual)
         residual = re.sub(r"[\s，,。；;：:、（）()！!？?]+", "", residual)
