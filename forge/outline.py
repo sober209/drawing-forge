@@ -342,11 +342,14 @@ def overlay(data, traced):
     draw = ImageDraw.Draw(image)
     points = [tuple(p) for p in traced["outline"]]
     draw.line(points+[points[0]], fill="red", width=2)
-    for hole in traced["holes"]:
+    for index,hole in enumerate(traced["holes"],1):
         x,y,r = hole["x"],hole["y"],hole["r"]
         draw.ellipse((x-r,y-r,x+r,y+r),outline="blue",width=2)
-    for hole in traced["polygon_holes"]:
+        draw.text((x+3,y+3),f'C{index}',fill='blue')
+    for index,hole in enumerate(traced["polygon_holes"],1):
         points = [tuple(p) for p in hole["points"]]
         draw.line(points+[points[0]],fill="orange",width=1)
+        cx=sum(p[0] for p in points)/len(points);cy=sum(p[1] for p in points)/len(points)
+        draw.text((cx,cy),f'P{index}',fill='#a65b00')
     output=io.BytesIO();image.save(output,"PNG")
     return output.getvalue()

@@ -13,6 +13,14 @@ APP = Path(__file__).resolve().parents[1] / "app.py"
 
 
 class AIUITests(unittest.TestCase):
+    def test_manual_parameter_change_requires_new_confirmation(self):
+        with patch("ui.ai_settings.configs", return_value={"deepseek": ai.Config("deepseek")}):
+            app=AppTest.from_file(str(APP),default_timeout=30).run()
+            app.radio(key="generation_mode").set_value("手动填写").run()
+            app.checkbox(key="manual_confirm").check().run()
+            next(w for w in app.number_input if w.label=="外径（mm）").set_value(170).run()
+            self.assertFalse(app.checkbox(key="manual_confirm").value)
+            self.assertTrue(next(b for b in app.button if b.label=="确认并生成").disabled)
     def test_two_entries_and_manual_confirmation(self):
         with patch("ui.ai_settings.configs", return_value={"deepseek": ai.Config("deepseek")}):
             app = AppTest.from_file(str(APP), default_timeout=30).run()

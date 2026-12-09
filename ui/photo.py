@@ -4,11 +4,33 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
+import uuid
 
 import streamlit as st
 from PIL import Image
 
 from forge import photo_cad, vision
+
+
+def _dimension_from_messages(messages, field, route):
+    """Resolve only explicitly named sizes, preserving units and original text."""
+    aliases = {'width':r'总宽(?:度)?|宽度|宽' if route=='B' else r'总宽(?:度)?|宽度|宽',
+               'height':r'总高(?:度)?|高度|高', 'length':r'总长(?:度)?|长度|长',
+               'thickness':r'板厚|厚度|厚', 'leg':r'腿宽', 'od':r'外径', 'id':r'内径'}
+    pattern = re.compile(r'(?:'+aliases[field]+r')\s*(?P<revision>改为|改成|修改为|调整为|更改为|为|是|[:：])?\s*'
+                         r'(?P<number>[-+]?\d+(?:\.\d+)?)\s*(?P<unit>毫米|厘米|mm|cm|米|m)(?![A-Za-z])',re.I)
+    found = None
+    for message in messages:
+        for hit in pattern.finditer(message):
+            value=float(hit['number'])*{'毫米':1,'mm':1,'厘米':10,'cm':10,'米':1000,'m':1000}[hit['unit'].lower()]
+            if value<=0:
+                raise ValueError('尺寸必须大于0，请重新确认。')
+            revised=hit['revision'] in ('改为','改成','修改为','调整为','更改为')
+            if found and abs(found[0]-value)>1e-8 and not revised:
+                raise ValueError('有多个不同尺寸，请明确说“改为…毫米”后再确认。')
+            found=(value,hit[0])
+    return found
 
 
 def _switch_to_manual():
@@ -59,24 +81,32 @@ def render_photo():
         st.image(processed,caption="灰阶参考图，保留细线",width="stretch")
         mode=st.radio("资料读取方式",["读取视图与标注","单视图本地描边"],index=0 if config.ready else 1,key="photo_read_mode")
         if st.button("读取图纸并提取轮廓",key="photo_recognize",type="primary"):
+            # A retry for the same bytes must never leave a previous successful
+            # recognition visible if the current service call fails.
+            st.session_state.pop("photo_engine",None)
+            st.session_state.pop("photo_engine_result",None)
+            st.session_state.photo_engine_error=""
+            st.session_state.photo_engine_error_digest=digest
             try:
                 with st.spinner("读取标注、定位视图并用代码抽轮廓…"):
                     metadata=vision.read_drawing_facts(processed,config) if mode=="读取视图与标注" else {"views":[{"box":[0,0,1,1],"projection":"unknown","labels":[],"shape_guess":"other","description":"用户选择单视图本地描边"}]}
                     views=photo_parts.prepare(processed,metadata)
-                st.session_state.photo_engine={"digest":digest,"views":views}
-                st.session_state.pop("photo_engine_result",None)
+                st.session_state.photo_engine={"digest":digest,"mode":mode,"views":views,"run_id":uuid.uuid4().hex}
             except (vision.VisionError,outline.OutlineError,photo_parts.PhotoPartsError,ValueError) as error:
-                st.warning(str(error)+"；可改为手动填写或重拍。")
+                st.session_state.photo_engine_error=str(error)
+        if st.session_state.get("photo_engine_error") and st.session_state.get('photo_engine_error_digest')==digest:
+            st.warning(st.session_state.photo_engine_error+"；可改为手动填写或重拍。")
         state=st.session_state.get("photo_engine")
-        if not state or state['digest']!=digest:
+        if not state or state['digest']!=digest or state.get('mode')!=mode:
             st.caption("上传或角度已改变时，请重新读取。")
             return
         views=state['views']
-        choice=st.radio("图纸视图",range(len(views)),format_func=lambda i:f"视图 {i+1} · {views[i]['projection']} · {'轮廓已提取' if views[i]['trace'] else '该视图识别失败'}",key=f"engine_view_{digest}")
-        view=views[choice];trace=view['trace'];prefix=f"engine_{digest}_{choice}"
+        run_id=state.get('run_id','legacy')
+        choice=st.radio("图纸视图",range(len(views)),format_func=lambda i:f"视图 {i+1} · {views[i]['projection']} · {'轮廓已提取' if views[i]['trace'] else '该视图识别失败'}",key=f"engine_view_{digest}_{run_id}")
+        view=views[choice];trace=view['trace'];prefix=f"engine_{digest}_{run_id}_{choice}"
         if trace is None:
             st.warning(view['error']);st.button("改为手动填写",key="photo_manual_error",on_click=_switch_to_manual);return
-        st.image(outline.overlay(view['png'],trace),caption="红：代码外轮廓；蓝：圆候选；橙：其他闭合区域",width="stretch")
+        st.image(outline.overlay(view['png'],trace),caption="红：代码外轮廓；蓝 C1/C2：圆候选；橙 P1/P2：闭合区域",width="stretch")
         st.caption(view['description'])
         st.caption("内部闭合区域可能是台阶、隐藏线、尺寸文字，不自动当作孔。仅生成所选二维视图。")
         path=st.radio("生成路线",["参数化模板 A","代码轮廓 B"],index=0 if view['shape_guess'] in ('plate','flange','bracket_l') else 1,key=prefix+'_route')
@@ -93,12 +123,18 @@ def render_photo():
             if st.form_submit_button('补充到本视图') and text_input.strip():
                 messages.append(text_input.strip())
                 st.session_state.pop('photo_engine_result',None)
+                for field in ('width','height','length','thickness','leg','od','id'):
+                    try:
+                        if _dimension_from_messages(messages,field,'B' if path.endswith('B') else 'A'):
+                            st.session_state[prefix+'_'+field+'_source']='使用补充文字'
+                    except ValueError:
+                        # Select the source so the conflict is displayed and blocks confirmation.
+                        st.session_state[prefix+'_'+field+'_source']='使用补充文字'
                 st.rerun()
         text='；'.join(messages)
         required=['width','height'] if path.endswith('B') else {'plate':['length','width','thickness'],'bracket_l':['length','width','thickness','leg'],'flange':['od','id','thickness']}.get(view['shape_guess'],['length','width','thickness'])
         labels={'width':'总宽' if path.endswith('B') else '宽','height':'总高','length':'长','thickness':'板厚','leg':'腿宽','od':'外径','id':'内径'}
         dimensions=[];complete=True
-        import re
         for field in required:
             caption=labels[field]
             options=['待补充']+[f"标注 {i+1}：{v['raw']}" for i,v in enumerate(view['labels'])]+['使用补充文字']
@@ -108,12 +144,9 @@ def render_photo():
                     index=options.index(selection)-1
                     d=photo_parts.label_mapping(view,{field:index})[0]
                 elif selection=='使用补充文字':
-                    hits=list(re.finditer(re.escape(caption)+r'\s*(?:改为|改成|为|是|[:：])?\s*(\d+(?:\.\d+)?)\s*(毫米|mm)',text))
-                    if not hits:raise photo_parts.PhotoPartsError(caption+'请明确写数值和毫米单位')
-                    hit=hits[-1]
-                    if len({h[1] for h in hits})>1 and not re.search('改为|改成',hit[0]):
-                        raise photo_parts.PhotoPartsError(caption+'有多个不同值，请明确说“'+caption+'改为…毫米”')
-                    d=photo_parts.evidence(field,float(hit[1]),'用户补充：'+hit[0],view['projection'],True)
+                    found=_dimension_from_messages(messages,field,'B' if path.endswith('B') else 'A')
+                    if not found:raise photo_parts.PhotoPartsError(caption+'请明确写数值和单位，例如“'+caption+'200毫米”')
+                    d=photo_parts.evidence(field,found[0],'用户补充：'+found[1],view['projection'],True)
                 else:complete=False;continue
                 dimensions.append(d)
             except (photo_parts.PhotoPartsError,ValueError) as error:

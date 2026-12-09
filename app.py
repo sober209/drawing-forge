@@ -296,6 +296,10 @@ with tab_gen:
             with st.expander("演示：把图改坏，看能不能抓到"):
                 mode = st.radio("破坏方式", ["不动它（正常出图）", "删掉一个孔", "整组孔偏移 3 mm"],
                                 horizontal=True, label_visibility="collapsed", key="gen_mode")
+            current_confirmation = {"spec": spec, "mode": mode}
+            if st.session_state.get("manual_confirmation_input") != current_confirmation:
+                st.session_state.manual_confirm = False
+                st.session_state.manual_confirmation_input = current_confirmation
             confirmed = st.checkbox("我已核对以上参数，按本版需求生成并独立回读", key="manual_confirm")
             go = st.button("确认并生成", type="primary", use_container_width=True, disabled=not confirmed)
             if go:

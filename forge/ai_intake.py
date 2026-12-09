@@ -19,6 +19,7 @@ MAX_RESPONSE = 128 * 1024
 LABELS = {"deepseek": "DeepSeek"}
 ENDPOINTS = {"deepseek": "https://api.deepseek.com/chat/completions"}
 UNITS = {"mm": "mm", "毫米": "mm", "cm": "cm", "厘米": "cm", "m": "m", "米": "m"}
+EVIDENCE_UNIT = r"毫米|厘米|mm\b|cm\b|米|(?<![A-Za-z])m\b(?!\s*\d)"
 
 
 class AIError(intake.IntakeError):
@@ -134,7 +135,7 @@ def _norm_unit(unit, evidence: str = "") -> str | None:
         if len(tokens) == 1:
             return tokens.pop()
     if evidence:
-        found = {UNITS[m.group().lower()] for m in re.finditer(r"毫米|厘米|mm\b|cm\b|米|(?<!\w)m\b", evidence, re.I)}
+        found = {UNITS[m.group().lower()] for m in re.finditer(EVIDENCE_UNIT, evidence, re.I)}
         if len(found) == 1:
             return found.pop()
     if raw == "":
@@ -165,10 +166,28 @@ def validate_candidates(payload: dict, text: str, config: Config):
         if not isinstance(evidence, str) or not evidence.strip() or evidence.strip() not in text:
             raise AIError("AI 给出的参数证据不在原文中，已停止采用此次结果。")
         evidence = evidence.strip()
-        unit = _norm_unit(unit, evidence)
+        raw_unit = "" if unit is None else str(unit).strip()
+        # Count/material units must not be inferred from a nearby length in the
+        # same quotation. Model aliases for piece counts are dimensionless.
+        if name == "qty":
+            unit = "" if raw_unit.casefold() in ("", "件", "个", "pcs", "pc", "piece", "pieces") else None
+            if unit is None:
+                raise AIError("数量不能使用长度单位，请明确件数。")
+        elif name == "material":
+            unit = "" if not raw_unit else None
+            if unit is None:
+                raise AIError("材料不能使用长度单位。")
+        else:
+            if name == "hole_d" and re.search(r"(?<![A-Za-z0-9])M\s*\d", evidence, re.I):
+                raise intake.UnsupportedError("螺纹规格不能作为通孔直径，请明确孔的类型及尺寸。")
+            unknown = re.search(r"\d\s*(" + intake.UNKNOWN_LENGTH_UNIT.pattern + r")", evidence, re.I)
+            unit = None if unknown else _norm_unit(unit, evidence)
+            if unknown:
+                raw_unit = unknown.group(1).strip()
         if unit is None:
-            # 认不出的单位不再让整段结果作废：这个字段按"缺单位"处理，其余继续。
-            result[name] = intake.Cand(raw=evidence, source="对话", status="unit_missing",
+            # Unknown is different from absent: retain it, block confirmation,
+            # and do not allow a later global-unit reply to silently overwrite it.
+            result[name] = intake.Cand(unit=raw_unit, raw=evidence, source="对话", status="unit_unknown",
                                        extractor=f"{LABELS[config.provider]} / {config.model}")
             continue
         if name == "material":
@@ -191,7 +210,7 @@ def validate_candidates(payload: dict, text: str, config: Config):
                     raise AIError("数量需要是 1 到 999 的整数。")
                 actual = int(value)
             else:
-                found_units = {UNITS[m.group().lower()] for m in re.finditer(r"毫米|厘米|mm\b|cm\b|米|(?<!\w)m\b", evidence, re.I)}
+                found_units = {UNITS[m.group().lower()] for m in re.finditer(EVIDENCE_UNIT, evidence, re.I)}
                 if not found_units and global_unit:
                     found_units = {UNITS[global_unit.group(1).lower()]}
                 if not found_units:

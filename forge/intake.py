@@ -20,6 +20,7 @@ from typing import Any
 # ---------------------------------------------------------------- 契约
 
 FIELDS = ["length", "width", "thickness", "hole_d", "margin", "material", "qty"]
+LENGTH_FIELDS = frozenset(FIELDS) - {"material", "qty"}
 
 LABEL = {
     "length": "长",
@@ -77,6 +78,7 @@ class Cand:
 
 _UNIT = r"(毫米|mm|厘米|cm|米|m(?!m))"
 _NUM = r"(\d+(?:\.\d+)?)"
+UNKNOWN_LENGTH_UNIT = re.compile(r"\s*(inch(?:es)?|in\b|英寸|英尺|ft\b|feet\b|yd\b|微米|um\b|μm\b|µm\b)", re.I)
 
 _TO_MM = {"毫米": 1.0, "mm": 1.0, "": 1.0,
           "厘米": 10.0, "cm": 10.0,
@@ -101,6 +103,11 @@ def _grab(text: str, pattern: str) -> tuple[float, str, str] | None:
 
 
 def _len_field(text: str, pattern: str, source: str) -> Cand | None:
+    match = re.search(pattern, text, re.I)
+    unknown = UNKNOWN_LENGTH_UNIT.match(text, match.end()) if match else None
+    if unknown:
+        return Cand(unit=unknown.group(1), raw=text[match.start():unknown.end()],
+                    source=source, status="unit_unknown")
     hit = _grab(text, pattern)
     if not hit:
         return None
@@ -283,7 +290,7 @@ def apply_unit_statement(draft: dict[str, Cand], text: str) -> list[str]:
         return []
     fixed: list[str] = []
     for name, c in list(draft.items()):
-        if c.status != "unit_missing":
+        if name not in LENGTH_FIELDS or c.status != "unit_missing":
             continue
         m = re.search(r"(\d+(?:\.\d+)?)", c.raw)
         if not m:
@@ -315,6 +322,9 @@ def confirm_rows(draft: dict[str, Cand]) -> list[dict]:
             rows.append({"参数": LABEL[f], "值": "—", "单位": "", "依据": "未提供", "状态": "缺失"})
         elif c.status == "unit_missing":
             rows.append({"参数": LABEL[f], "值": "—", "单位": "", "依据": c.raw, "状态": "缺单位"})
+        elif c.status == "unit_unknown":
+            rows.append({"参数": LABEL[f], "值": "—", "单位": c.unit,
+                         "依据": c.raw, "状态": "单位暂不支持，需明确修改"})
         elif c.status == "conflict":
             rows.append({"参数": LABEL[f], "值": "两个来源不一致", "单位": "",
                          "依据": c.raw, "状态": "冲突"})

@@ -110,6 +110,17 @@ class Upload:
 
 
 class MultiViewUITests(VisionFixture, unittest.TestCase):
+    def test_photo_freeform_sizes_preserve_units_and_explicit_revision(self):
+        from ui.photo import _dimension_from_messages
+        messages=['我要做零件，宽28.4厘米，高164mm。']
+        self.assertEqual(_dimension_from_messages(messages,'width','B')[0],284)
+        self.assertEqual(_dimension_from_messages(messages,'height','B')[0],164)
+        with self.assertRaises(ValueError):
+            _dimension_from_messages(messages+['高170毫米'],'height','B')
+        self.assertEqual(_dimension_from_messages(messages+['高度改为170毫米'],'height','B')[0],170)
+        self.assertIsNone(_dimension_from_messages(['高164'],'height','B'))
+        with self.assertRaises(ValueError):
+            _dimension_from_messages(['高-164毫米'],'height','B')
     def test_selection_marks_old_result_stale_without_request(self):
         from forge import outline
         from PIL import ImageDraw
@@ -142,6 +153,33 @@ class MultiViewUITests(VisionFixture, unittest.TestCase):
             app.button(key='photo_recognize').click().run()
             self.assertEqual(list(app.exception),[])
             self.assertTrue(any('手动填写' in w.value for w in app.warning))
+
+    def test_failed_reread_clears_old_same_image_geometry_and_result(self):
+        import hashlib,json
+        from PIL import ImageDraw
+        from forge import outline,photo_parts
+        image=Image.new('RGB',(200,160),'white');ImageDraw.Draw(image).rectangle((20,20,180,140),outline='black',width=3)
+        buffer=io.BytesIO();image.save(buffer,'PNG');self.png=buffer.getvalue()
+        processed=vision.preprocess(self.png,binary=False);digest=hashlib.sha256(processed).hexdigest()
+        traced=outline.trace(processed)
+        view={'box':[0,0,1,1],'projection':'main','labels':[],'shape_guess':'other','description':'test',
+              'png':processed,'trace':traced,'error':''}
+        facts=photo_parts.compile_trace(traced,[photo_parts.evidence('width',160,'test','main',True),
+              photo_parts.evidence('height',120,'test','main',True)],classification_confirmed=True)
+        previous=photo_parts.generate(facts);previous['input_hash']=hashlib.sha256(json.dumps(facts,sort_keys=True).encode()).hexdigest()
+        app=AppTest.from_string(UI_SCRIPT,default_timeout=20)
+        with patch('ui.photo._config',return_value=self.config), \
+                patch('streamlit.file_uploader',return_value=Upload(self.png)), \
+                patch('forge.vision.read_drawing_facts',side_effect=vision.VisionError('识图服务超时')):
+            app.session_state['photo_engine']={'digest':digest,'mode':'读取视图与标注','views':[view]}
+            app.session_state['photo_engine_result']=previous
+            app.run()
+            self.assertEqual(list(app.exception),[])
+            app.button(key='photo_recognize').click().run()
+        self.assertEqual(list(app.exception),[])
+        self.assertNotIn('photo_engine',app.session_state)
+        self.assertNotIn('photo_engine_result',app.session_state)
+        self.assertTrue(any('识图服务超时' in warning.value for warning in app.warning))
 
 
 if __name__ == '__main__':

@@ -69,6 +69,10 @@ def _same(a, b):
 
 
 def _merge(state, field, values, text, turn):
+    # Same quotation, same turn: explicit deterministic evidence wins over an
+    # extractor merely overlooking its unit. Never collapse distinct quotations.
+    known = {v.raw for v in values if v.status == "ok"}
+    values = [v for v in values if not (v.status == "unit_missing" and v.raw in known)]
     unique = []
     for value in values:
         value = deepcopy(value)
@@ -118,6 +122,13 @@ def _rule_values(text, global_unit):
         pattern = pattern.replace(r"(\d+(?:\.\d+)?)", f"({NUMBER})")
         for match in re.finditer(pattern, text, re.I):
             number, unit = float(match.group(1)), (match.group(2) or "").lower()
+            unknown = intake.UNKNOWN_LENGTH_UNIT.match(text, match.end())
+            if unknown:
+                values.setdefault(field, []).append(intake.Cand(
+                    unit=unknown.group(1), raw=text[match.start():unknown.end()],
+                    status="unit_unknown", extractor="本地规则"))
+                spans.append((match.start(), unknown.end()))
+                continue
             if not unit and global_unit:
                 unit = global_unit.group(1).lower()
             candidate = intake.Cand(value=intake.to_mm(number, unit) if unit else None,
@@ -192,7 +203,7 @@ def submit(state, text, candidates=None, error=None, pending=None):
         # A bare numeric answer is meaningful only in the context of the last explicit question.
         asked = state.get("asked")
         bare = re.fullmatch(r"(" + NUMBER + r")\s*(" + UNIT + r")?[。\s]*", text, re.I)
-        if not values and bare and asked in intake.FIELDS and asked != "material":
+        if not values and bare and asked in intake.FIELDS and asked != "material" and not (asked == "qty" and bare.group(2)):
             number, u = float(bare.group(1)), (bare.group(2) or "").lower()
             values[asked] = [intake.Cand(value=(int(number) if number.is_integer() else number) if asked == "qty"
                                          else intake.to_mm(number, u) if u else None,
@@ -203,7 +214,7 @@ def submit(state, text, candidates=None, error=None, pending=None):
         if unit:
             spans.append(unit.span())
             for field, cand in list(state["draft"].items()):
-                if cand.status != "unit_missing" or field in values:
+                if field not in intake.LENGTH_FIELDS or cand.status != "unit_missing" or field in values:
                     continue
                 nums = re.findall(NUMBER, cand.raw)
                 if not nums:
