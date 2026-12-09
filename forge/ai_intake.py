@@ -105,6 +105,28 @@ def _number(token: str):
     return float(value)
 
 
+def _norm_unit(unit, evidence: str = "") -> str | None:
+    """模型常把单位写成「毫米/MM/millimeter」，这里归一化，认不出再拒。
+
+    认不出时退回证据里的单位：如果原文就写着 mm，模型给的空单位也按 mm 算。
+    """
+    raw = "" if unit is None else str(unit).strip().lower().rstrip(".")
+    alias = {
+        "": "", "mm": "mm", "毫米": "mm", "millimeter": "mm", "millimetre": "mm", "mms": "mm",
+        "cm": "cm", "厘米": "cm", "centimeter": "cm", "centimetre": "cm",
+        "m": "m", "米": "m", "meter": "m", "metre": "m",
+    }
+    if raw in alias and raw != "":
+        return alias[raw]
+    if evidence:
+        found = {UNITS[m.group().lower()] for m in re.finditer(r"毫米|厘米|mm\b|cm\b|米|(?<!\w)m\b", evidence, re.I)}
+        if len(found) == 1:
+            return found.pop()
+    if raw == "":
+        return ""
+    return None
+
+
 def validate_candidates(payload: dict, text: str, config: Config):
     """丢弃无来源的数值；单位换算只由确定性代码进行。"""
     if not isinstance(payload, dict) or set(payload) != {"part", "fields"}:
@@ -128,13 +150,19 @@ def validate_candidates(payload: dict, text: str, config: Config):
         if not isinstance(evidence, str) or not evidence.strip() or evidence.strip() not in text:
             raise AIError("AI 给出的参数证据不在原文中，已停止采用此次结果。")
         evidence = evidence.strip()
-        if unit not in ("", "mm", "cm", "m"):
+        unit = _norm_unit(unit, evidence)
+        if unit is None:
             raise AIError("AI 返回了不支持的单位。")
         if name == "material":
             if unit or not isinstance(value, str) or not value.strip() or len(value) > 80 or value.strip().casefold() not in evidence.casefold():
                 raise AIError("AI 给出的材料在原文中没有对应依据。")
             actual = value.strip()
         else:
+            if isinstance(value, str) and value.strip():
+                try:
+                    value = float(value.strip())
+                except ValueError:
+                    pass
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
                 raise AIError("AI 返回了无效数值。")
             quoted = [_number(m.group()) for m in re.finditer(number_pattern, evidence)]

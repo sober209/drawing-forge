@@ -70,6 +70,21 @@ class AIIntakeTests(unittest.TestCase):
         with self.assertRaises(intake.IntakeError):
             intake.to_spec(candidates)
 
+    def test_model_unit_spellings_are_normalised(self):
+        """模型常把单位写成「毫米/MM/millimeter」，不能因此整段作废。"""
+        text = "安装底板，长200mm、宽120mm、厚6mm，孔径8mm，孔心距边20mm，材料Q235B，数量2件"
+        data = payload({"name": "length", "value": 200, "unit": "毫米", "evidence": "长200mm"},
+                       {"name": "width", "value": 120, "unit": "MM", "evidence": "宽120mm"},
+                       {"name": "thickness", "value": "6", "unit": "millimeter", "evidence": "厚6mm"},
+                       {"name": "hole_d", "value": 8, "unit": "", "evidence": "孔径8mm"},
+                       {"name": "margin", "value": 20, "unit": "mm", "evidence": "孔心距边20mm"},
+                       {"name": "material", "value": "Q235B", "unit": "", "evidence": "材料Q235B"},
+                       {"name": "qty", "value": 2, "unit": "", "evidence": "数量2件"})
+        candidates = ai.validate_candidates(data, text, self.config)
+        self.assertEqual(intake.missing(candidates), [])
+        self.assertEqual(candidates["thickness"].value, 6)
+        self.assertEqual(candidates["hole_d"].value, 8)
+
     def test_explicit_global_unit_and_inconsistent_unit(self):
         candidates = ai.validate_candidates(payload(item(value=200, unit="mm", evidence="长度200")),
                                              "单位为毫米，长度200", self.config)
