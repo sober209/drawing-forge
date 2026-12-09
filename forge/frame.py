@@ -4,7 +4,7 @@
 车间拿到一张图，第一眼看的是：什么图幅、谁设计的、哪一版、比例多少、材料数量对不对、
 技术要求写了没有。缺这些，图纸再准也不能直接投产。
 
-所有坐标单位都是毫米，1:1 绘制（A3 图幅下本项目的零件都放得下）。
+所有坐标单位都是毫米，1:1 绘制；生成器按包含标注和孔表的范围选择标准图幅。
 """
 from __future__ import annotations
 
@@ -56,17 +56,18 @@ def _vline(msp, x, y0, y1, layer="TITLE"):
     msp.add_line((x, y0), (x, y1), dxfattribs={"layer": layer})
 
 
-def draw_frame(msp):
-    """图框 + 图幅标记。外框细线，内框粗线（0.5）。"""
-    _box(msp, 0, 0, SHEET_W, SHEET_H)
-    _box(msp, *FRAME)
+def draw_frame(msp, sheet_w=SHEET_W, sheet_h=SHEET_H, sheet_name="A3"):
+    """指定标准图幅的图框与分区。外框细线，内框粗线（0.5）。"""
+    border = (FRAME[0], FRAME[1], sheet_w - 5, sheet_h - 5)
+    _box(msp, 0, 0, sheet_w, sheet_h)
+    _box(msp, *border)
     # 图幅代号与分区刻度（每 50mm 一格，A3 常用七列五行）；刻度画在图框内侧
-    _txt(msp, "A3", 3, FRAME[3] - 12, h=5)
-    for i, y in enumerate(range(int(FRAME[1]) + 50, int(FRAME[3]), 50), start=1):
+    _txt(msp, sheet_name, 3, border[3] - 12, h=5)
+    for i, y in enumerate(range(int(border[1]) + 50, int(border[3]), 50), start=1):
         _txt(msp, str(i), FRAME[0] - 8, y, h=3.5)
-        _txt(msp, str(i), FRAME[2] + 2, y, h=3.5)
-    for i, x in enumerate(range(int(FRAME[0]) + 50, int(FRAME[2]), 50), start=1):
-        _txt(msp, chr(64 + i), x, FRAME[3] - 4, h=3.5)
+        _txt(msp, str(i), border[2] + 2, y, h=3.5)
+    for i, x in enumerate(range(int(border[0]) + 50, int(border[2]), 50), start=1):
+        _txt(msp, chr(64 + i), x, border[3] - 4, h=3.5)
         _txt(msp, chr(64 + i), x, FRAME[1] + 1.5, h=3.5)
 
 
@@ -88,9 +89,9 @@ def _cell(msp, x, y, w, h, label, value, value_h=3.2, label_h=2.6):
 
 def draw_title(msp, m, number: str, scale: str = "1:1", version: str = "A",
                designer: str = "姚鸿韬", checker: str = "—",
-               approver: str = "—", reviewer: str = "—"):
+               approver: str = "—", reviewer: str = "—", x=None):
     """标题栏：设计/校对/审核/批准 + 版本 + 日期 + 图号 + 比例 + 单位 + 材料 + 数量。"""
-    x0, y0 = TITLE_X0, TITLE_Y0
+    x0, y0 = TITLE_X0 if x is None else x, TITLE_Y0
     _box(msp, x0, y0, x0 + TITLE_W, y0 + TITLE_H)
 
     # 行 D：责任链
@@ -177,7 +178,7 @@ def draw_hole_table(msp, holes, x=None, y=None, title="孔表"):
 
 
 def scale_label(m: "object") -> str:
-    """本项目的零件在 A3 1:1 下都放得下；只有极端尺寸才需要缩比例。"""
+    """采用更大图幅容纳标注，几何始终保持 1:1。"""
     return "1:1"
 
 

@@ -195,20 +195,12 @@ def _hole_rows(m: Manifest):
 
 
 def build(m: Manifest, out_dxf: str | Path) -> Path:
-    """出图：零件画在 A3 图幅的绘图区里，带图框、标题栏、技术要求、孔表。
+    """出图：自动选择标准图幅，分别预留零件、标注、孔表和标题栏区域。
 
     零件先按 1:1 画在原点附近，量出真实外接框后再整体平移进绘图区居中——
     这样标注数值仍然是真实尺寸，不会因为排版而变。
     """
     from ezdxf import bbox as ezbbox
-
-    if not frame.fits(m):
-        w, h = frame.part_extent(m)
-        raise ManifestError(
-            f"零件外形 {w:g}×{h:g} mm 超出 A3 图幅 1:1 绘图区"
-            f"（可用 {frame.AREA[2] - frame.AREA[0]:g}×{frame.AREA[3] - frame.AREA[1]:g} mm），"
-            "请缩小尺寸或分两张图。"
-        )
 
     doc, msp = _new_doc()
     n0 = len(msp)
@@ -221,13 +213,28 @@ def build(m: Manifest, out_dxf: str | Path) -> Path:
 
     part = list(msp)[n0:]
     box = ezbbox.extents(part)
-    ax0, ay0, ax1, ay1 = frame.AREA
+    holes = _hole_rows(m)
+    # Measure annotations as well as geometry. Reserve a separate right-hand
+    # column for the hole table; enlarge the sheet instead of scaling CAD units.
+    sheet = None
+    for name, sw, sh in (("A3", 420, 297), ("A2", 594, 420),
+                         ("A1", 841, 594), ("A0", 1189, 841)):
+        area = (30, 74, sw - 110 if holes else sw - 10, sh - 12)
+        if (box.size.x + 8 <= area[2] - area[0]
+                and box.size.y + 8 <= area[3] - area[1]
+                and (not holes or 6.5 * (len(holes) + 1) + 12 <= sh - 31 - 74)):
+            sheet = (name, sw, sh)
+            break
+    if sheet is None:
+        raise ManifestError("含尺寸标注及孔表的图纸超出 A0 的 1:1 绘图区，请拆分图纸。")
+    sheet_name, sheet_w, sheet_h = sheet
+    ax0, ay0, ax1, ay1 = area
     dx = (ax0 + ax1) / 2 - (box.extmin.x + box.extmax.x) / 2
     dy = (ay0 + ay1) / 2 - (box.extmin.y + box.extmax.y) / 2
     for e in part:
         e.translate(dx, dy, 0)
 
-    frame.draw_frame(msp)
+    frame.draw_frame(msp, sheet_w, sheet_h, sheet_name)
     frame.draw_title(
         msp, m,
         number=f"DF-{m.part.upper()}-001",
@@ -237,10 +244,12 @@ def build(m: Manifest, out_dxf: str | Path) -> Path:
         checker="—",
         reviewer="—",
         approver="—",
+        x=sheet_w - 5 - frame.TITLE_W,
     )
     frame.draw_notes(msp)
-    frame.draw_projection_symbol(msp)
-    frame.draw_hole_table(msp, _hole_rows(m))
+    frame.draw_projection_symbol(msp, x=sheet_w - 5 - frame.TITLE_W - 34)
+    frame.draw_hole_table(msp, holes, x=sheet_w - 98,
+                          y=sheet_h - 31 - 6.5 * (len(holes) + 1))
 
     out = Path(out_dxf)
     out.parent.mkdir(parents=True, exist_ok=True)
